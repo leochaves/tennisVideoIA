@@ -1,0 +1,6 @@
+opencv-python
+moviepy
+numpy
+tqdm
+matplotlib
+ultralytics

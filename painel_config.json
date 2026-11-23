@@ -1,0 +1,50 @@
+{
+  "20251212_091133.mp4": {
+    "girar": 4.7,
+    "primeiro_saque": null,
+    "giros": [
+      [
+        1,
+        7.2
+      ],
+      [
+        33,
+        4.1
+      ],
+      [
+        49,
+        2.8
+      ]
+    ]
+  },
+  "20261018_160353.mp4": {
+    "giros": [
+      [
+        1,
+        -3.8
+      ]
+    ],
+    "primeiro_saque": null
+  },
+  "_ultimo_video": "D:\\videos\\video-tenis\\20261115_113924.mp4",
+  "_tags": [
+    "tosco",
+    "magico",
+    "engraçado",
+    "lob",
+    "rede",
+    "top",
+    "analisar",
+    "hf",
+    "sv",
+    "saque por baixo",
+    "canfly"
+  ],
+  "_atalhos": {
+    "n": ".",
+    "p": ",",
+    "quadro-": "n",
+    "quadro+": "p"
+  },
+  "_pasta_videos": "D:\\videos\\video-tenis"
+}

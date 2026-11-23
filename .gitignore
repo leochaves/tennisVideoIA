@@ -1,0 +1,27 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+.env
+.env.*
+.vscode/
+
+# Videos, caches e logs
+output_*.mp4
+*.mp4
+_cache_audio/
+*.log
+
+# Pesos de modelos
+*.pt
+*.pth
+*.onnx
+models/
+
+# Backups locais
+*.bak
+*.antes_*
+
+# Repositorios de terceiros
+third_party/

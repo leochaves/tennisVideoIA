@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Tennis Video IA</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<div id="painel">
+  <aside>
+    <div class="marca">
+      <div class="bola"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0D1015" stroke-width="2" aria-hidden="true"><path d="M5.5 4.5c3 3 3 12 0 15"/><path d="M18.5 4.5c-3 3-3 12 0 15"/></svg></div>
+      <div><b>Tennis Video IA</b><span>estúdio de jogos</span></div>
+    </div>
+    <nav aria-label="Seções">
+      <button data-vista="marcar"><span class="k">M</span>Marcar pontos</button>
+      <button data-vista="gerar"><span class="k">G</span>Gerar vídeo</button>
+      <button data-vista="tags"><span class="k">T</span>Minhas tags</button>
+      <button data-vista="ia"><span class="k">IA</span>IA</button>
+    </nav>
+    <div id="tarefa" data-estado="vazia" aria-live="polite">
+      <div class="cab"><span class="rotulo">Tarefa</span><span class="chip-estado" id="tarefa-estado"></span></div>
+      <b id="tarefa-titulo">Nenhuma tarefa rodando</b>
+      <span class="nome-arq" id="tarefa-nome"></span>
+      <div class="barra" id="tarefa-barra-caixa"><div id="tarefa-barra"></div></div>
+      <div class="linha-sub"><span id="tarefa-sub">O andamento da geração e da IA aparece aqui.</span><span class="mono" id="tarefa-pct"></span></div>
+      <div class="acoes">
+        <button class="bt primario oculto" id="tarefa-abrir">Abrir</button>
+        <button class="bt oculto" id="tarefa-pasta">Mostrar na pasta</button>
+        <button class="bt oculto" id="tarefa-log">Ver o log</button>
+        <button class="bt oculto" id="tarefa-parar">Parar</button>
+      </div>
+    </div>
+  </aside>
+  <main>
+    <div class="topo">
+      <label for="jogo" class="rotulo">Jogo</label>
+      <select id="jogo"></select>
+      <button class="bt" id="outro">Outro vídeo…</button>
+      <button class="bt" id="pasta">Abrir pasta</button>
+      <button class="bt" id="trocar-pasta">Trocar pasta…</button>
+      <button class="bt" id="estat">Estatísticas</button>
+    </div>
+    <section class="cartao resumo" id="resumo"></section>
+    <div id="vista"></div>
+    <details id="log-caixa" style="border:0;padding:0"><summary class="fraco">Andamento (log)</summary><pre id="log"></pre></details>
+  </main>
+</div>
+
+<div id="marcador" class="oculto">
+  <header>
+    <button class="bt" id="m-sair"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Salvar e voltar <kbd id="m-k-sair">Q</kbd></button>
+    <span class="mono fraco" id="m-arquivo"></span>
+    <button class="bt" id="m-sugerir" title="A IA procura os pontos de novo. As sugestões só aparecem onde não tem ponto marcado.">Sugerir pontos (IA)</button>
+    <span id="m-ia" class="fraco" style="font-size:13px"></span>
+    <span class="salvo"><span class="ponto-cor" style="background:var(--ok)"></span><span id="m-salvo"></span></span>
+  </header>
+  <div class="corpo">
+    <div class="palco">
+      <div class="tela" id="m-tela">
+        <video id="m-video" preload="auto"></video>
+        <div class="carregando" id="m-carregando">Carregando o vídeo…</div>
+        <div class="bug" id="m-bug"></div>
+        <div class="selo oculto" id="m-selo"></div>
+        <div class="aviso oculto" id="m-aviso"></div>
+      </div>
+      <div class="transporte">
+        <button class="bt icone" data-acao="voltar" aria-label="Voltar 5 segundos (A)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M11 7l-5 5 5 5M18 7l-5 5 5 5"/></svg></button>
+        <button class="play" id="m-play" aria-label="Tocar / pausar (Espaço)"></button>
+        <button class="bt icone" data-acao="avancar" aria-label="Avançar 5 segundos (D)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M13 7l5 5-5 5M6 7l5 5-5 5"/></svg></button>
+        <span class="tempo" id="m-tempo">0:00.00</span>
+        <span class="mono fraco" id="m-duracao"></span>
+        <label class="ir-para" title="Número do ponto (ex.: 42), tempo (ex.: 12:30) ou lance (ex.: L3). Tecla I.">
+          <kbd id="m-k-ir">I</kbd><span>Ir para</span><input type="text" id="m-ir" placeholder="ponto, 12:30 ou L3" autocomplete="off"></label>
+        <div class="seg" id="m-vel" role="group" aria-label="Velocidade"></div>
+      </div>
+      <div class="linha-tempo">
+        <div style="display:flex;justify-content:space-between" class="mono fraco"><span id="m-z0"></span><span>Linha do tempo · 4 min</span><span id="m-z1"></span></div>
+        <canvas id="m-zoom" height="44"></canvas>
+        <canvas id="m-todo" height="12"></canvas>
+        <div class="legenda">
+          <span><i style="background:var(--p1)"></i><b id="m-leg1"></b></span>
+          <span><i style="background:var(--p2)"></i><b id="m-leg2"></b></span>
+          <span><i style="background:var(--falta)"></i>falta</span>
+          <span><i style="background:linear-gradient(var(--falta) 60%, var(--p1) 60%)"></i>DF dupla falta</span>
+          <span><i style="background:var(--let)"></i>let</span>
+          <span><i style="background:#fff;height:3px"></i>destaque</span>
+          <span><i style="background:var(--lance)"></i>lance (B)</span>
+          <span><i style="background:var(--acento);border-radius:50%;width:7px;height:7px"></i>lance com tags</span>
+          <span><i style="background:rgba(95,211,198,.25);outline:1px dashed var(--sug)"></i>sugestão da IA</span>
+        </div>
+      </div>
+    </div>
+    <aside class="lado">
+      <section class="agora" id="m-agora"></section>
+      <section>
+        <div class="rotulo" style="margin-bottom:8px">Teclas agora</div>
+        <div class="teclas" id="m-teclas"></div>
+      </section>
+      <section id="m-tags-caixa">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px">
+          <span class="rotulo" id="m-tags-titulo">Tags do lance</span><span class="fraco" style="font-size:12px" id="m-k-t">T + número</span>
+        </div>
+        <div class="chips" id="m-tags"></div>
+      </section>
+      <section class="cursor-info" id="m-cursor"></section>
+      <section>
+        <div class="rotulo" style="margin-bottom:8px">Últimos pontos</div>
+        <div class="ultimos" id="m-ultimos"></div>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<div id="modal"></div>
+<script src="app.js"></script>
+</body>
+</html>
