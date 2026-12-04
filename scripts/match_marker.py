@@ -87,22 +87,65 @@ PANEL_H = 80   # altura do painel de placar (top)
 
 
 # ── placar tênis ──────────────────────────────────────────────────────────────
+REGRAS_PADRAO = {
+    'games_set': 6,
+    'tb_em': 6,
+    'tb_pts': 7,
+    'super_tb': False,
+    'super_tb_pts': 10,
+}
+
+
+def normalizar_regras(regras=None):
+    r = dict(REGRAS_PADRAO)
+    if isinstance(regras, dict):
+        if 'games_set' in regras:
+            r['games_set'] = max(1, min(12, int(regras['games_set'])))
+        if 'tb_em' in regras:
+            r['tb_em'] = max(1, min(12, int(regras['tb_em'])))
+        else:
+            r['tb_em'] = r['games_set']
+        if 'tb_pts' in regras:
+            r['tb_pts'] = max(3, min(30, int(regras['tb_pts'])))
+        if 'super_tb' in regras:
+            r['super_tb'] = bool(regras['super_tb'])
+        if 'super_tb_pts' in regras:
+            r['super_tb_pts'] = max(5, min(30, int(regras['super_tb_pts'])))
+    return r
+
+
 class TennisScore:
     NAMES = ['0', '15', '30', '40']
 
-    def __init__(self):
-        self.completed_sets = []   # lista de [p1_games, p2_games]
+    def __init__(self, regras=None):
+        self.regras         = normalizar_regras(regras)
+        self.completed_sets = []   # lista de [p1_games, p2_games] (ou [p1_pts, p2_pts] no super TB)
         self.games          = [0, 0]
         self.pt_raw         = [0, 0]   # contagem bruta de pontos no game
         self.in_tiebreak    = False
+        self.in_super_tb    = False
 
     def _game_won(self, w):
         lo = 1 - w
+        if self.in_super_tb:
+            alvo = self.regras['super_tb_pts']
+            return self.pt_raw[w] >= alvo and (self.pt_raw[w] - self.pt_raw[lo]) >= 2
         if self.in_tiebreak:
-            return self.pt_raw[w] >= 7 and (self.pt_raw[w] - self.pt_raw[lo]) >= 2
+            alvo = self.regras['tb_pts']
+            return self.pt_raw[w] >= alvo and (self.pt_raw[w] - self.pt_raw[lo]) >= 2
         return self.pt_raw[w] >= 4 and (self.pt_raw[w] - self.pt_raw[lo]) >= 2
 
+    def _checar_super_tb(self):
+        if self.regras.get('super_tb') and len(self.completed_sets) == 2:
+            s1 = sum(1 for s in self.completed_sets if s[0] > s[1])
+            s2 = sum(1 for s in self.completed_sets if s[1] > s[0])
+            if s1 == 1 and s2 == 1:
+                self.in_tiebreak = True
+                self.in_super_tb = True
+
     def point_str(self):
+        if self.in_super_tb:
+            return f'STB {self.pt_raw[0]} - {self.pt_raw[1]}'
         if self.in_tiebreak:
             return f'TB  {self.pt_raw[0]} - {self.pt_raw[1]}'
         p1, p2 = self.pt_raw
@@ -120,19 +163,31 @@ class TennisScore:
         if not self._game_won(winner):
             return False, False
 
+        if self.in_super_tb:
+            self.completed_sets.append(list(self.pt_raw))
+            self.games       = [0, 0]
+            self.pt_raw      = [0, 0]
+            self.in_tiebreak = False
+            self.in_super_tb = False
+            return True, True
+
+        was_tb = self.in_tiebreak
         # game ganho
         self.games[winner] += 1
         self.pt_raw       = [0, 0]
         self.in_tiebreak  = False
 
         gw, go = self.games[winner], self.games[loser]
-        set_won = (gw >= 6 and (gw - go) >= 2) or (gw == 7 and go == 6)
+        games_set = self.regras['games_set']
+        tb_em     = self.regras['tb_em']
+        set_won = was_tb or (gw >= games_set and (gw - go) >= 2)
         if set_won:
             self.completed_sets.append(list(self.games))
             self.games = [0, 0]
+            self._checar_super_tb()
             return True, True
 
-        if self.games[0] == 6 and self.games[1] == 6:
+        if self.games[0] == tb_em and self.games[1] == tb_em:
             self.in_tiebreak = True
 
         return True, False
@@ -147,13 +202,15 @@ class TennisScore:
             'game_str':    f'{self.games[0]} - {self.games[1]}',
             'sets_str':    '  '.join(f'{s[0]}/{s[1]}' for s in self.completed_sets),
             'in_tiebreak': self.in_tiebreak,
+            'in_super_tb': self.in_super_tb,
         }
 
     def restore(self, snap):
         self.completed_sets = [list(s) for s in snap['sets']]
         self.games          = list(snap['games'])
         self.pt_raw         = list(snap.get('pt_raw', [0, 0]))
-        self.in_tiebreak    = snap.get('in_tiebreak', False)
+        self.in_super_tb    = bool(snap.get('in_super_tb', False))
+        self.in_tiebreak    = bool(snap.get('in_tiebreak', False)) or self.in_super_tb
 
 
 # ── helpers de desenho ────────────────────────────────────────────────────────
@@ -373,36 +430,62 @@ PONTOS_NOMES = ['0', '15', '30', '40', 'AD']
 C_DUVIDA = (0, 140, 255)   # laranja: placar corrigido
 
 
-def editor_de_placar(base, alvo):
+def editor_de_placar(base, alvo, regras=None):
     """Estado do editor (tecla C) a partir de um snapshot do placar."""
+    r = normalizar_regras(regras)
     pr = list(base.get('pt_raw', [0, 0]))
     games = list(base.get('games', [0, 0]))
-    if base.get('in_tiebreak'):
+    if base.get('in_super_tb'):
+        tb_modo = 'super'
+        pts = pr
+    elif base.get('in_tiebreak'):
+        tb_modo = 'tb'
         pts = pr
     elif pr[0] >= 3 and pr[1] >= 3:
+        tb_modo = None
         pts = [4, 3] if pr[0] > pr[1] else [3, 4] if pr[1] > pr[0] else [3, 3]
     else:
+        tb_modo = None
         pts = [min(pr[0], 3), min(pr[1], 3)]
-    return {'alvo': alvo, 'base': base, 'games': games, 'pts': pts, 'sel': 2}
+    return {'alvo': alvo, 'base': base, 'games': games, 'pts': pts, 'sel': 2, 'tb_modo': tb_modo, 'regras': r}
+
+
+def _tb_do_editor(ed):
+    r = ed.get('regras') or REGRAS_PADRAO
+    if ed.get('tb_modo') in ('tb', 'super'):
+        return ed['tb_modo']
+    tb_em = r.get('tb_em', 6)
+    return 'tb' if ed['games'] == [tb_em, tb_em] else None
+
+
+def alternar_tb_editor(ed):
+    """Alterna entre game normal, tiebreak e super tiebreak no editor de placar."""
+    atual = _tb_do_editor(ed)
+    prox = {'tb': 'super', 'super': None}.get(atual, 'tb')
+    ed['tb_modo'] = prox
+    if prox is None:
+        ed['pts'] = [min(ed['pts'][0], 3), min(ed['pts'][1], 3)]
 
 
 def snapshot_do_editor(ed):
     games = ed['games']
-    tb = games == [6, 6]
+    modo = _tb_do_editor(ed)
+    tb = modo is not None
     pts = list(ed['pts'])
     if not tb:
         if 4 in pts:
             pts = [4, 3] if pts[0] == 4 else [3, 4]
-    ts = TennisScore()
+    ts = TennisScore(ed.get('regras'))
     ts.completed_sets = [list(x) for x in ed['base'].get('sets', [])]
     ts.games = list(games)
     ts.pt_raw = pts
     ts.in_tiebreak = tb
+    ts.in_super_tb = modo == 'super'
     return ts.snapshot()
 
 
 def texto_do_editor(ed, i):
-    tb = ed['games'] == [6, 6]
+    tb = _tb_do_editor(ed) is not None
     if i < 2:
         return str(ed['games'][i])
     v = ed['pts'][i - 2]
@@ -411,10 +494,12 @@ def texto_do_editor(ed, i):
 
 def mudar_editor(ed, delta):
     i = ed['sel']
+    r = ed.get('regras') or REGRAS_PADRAO
     if i < 2:
-        ed['games'][i] = max(0, min(7, ed['games'][i] + delta))
+        max_g = max(9, r.get('games_set', 6) + 1)
+        ed['games'][i] = max(0, min(max_g, ed['games'][i] + delta))
     else:
-        tb = ed['games'] == [6, 6]
+        tb = _tb_do_editor(ed) is not None
         limite = 30 if tb else 4
         ed['pts'][i - 2] = max(0, min(limite, ed['pts'][i - 2] + delta))
         if not tb and ed['pts'][i - 2] == 4:      # AD so com o outro em 40
@@ -450,7 +535,7 @@ def draw_editor_placar(frame, ed, p1_name, p2_name):
 def recalcular(state, score: TennisScore):
     """Reordena, renumera e recalcula o placar de todos os pontos a partir do 0-0."""
     segs = sorted(state['segments'], key=lambda x: x['start'])
-    ts = TennisScore()
+    ts = TennisScore(score.regras)
     for i, sg in enumerate(segs, 1):
         sg['index']        = i
         sg['duration']     = round(sg['end'] - sg['start'], 3)
@@ -723,6 +808,8 @@ def save_json(state, out_path, p1_name, p2_name, video_path, quiet=False):
         'ultima_posicao': round(state['pos_s'], 2),
         'bloopers':   sorted(state.get('bloopers', []), key=lambda x: x['start']),
     }
+    if state.get('regras'):
+        out_data['regras'] = normalizar_regras(state['regras'])
     with open(out_path, 'w', encoding='utf-8') as f:
         json.dump(out_data, f, indent=2, ensure_ascii=False)
     if quiet:

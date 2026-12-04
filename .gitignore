@@ -25,3 +25,14 @@ models/
 
 # Repositorios de terceiros
 third_party/
+
+# instalador (gerado por instalador/montar.py)
+instalador/build/
+instalador/cache/
+
+# IA de pontos: modelo e cache são gerados pelo treinar.py com os jogos de cada um
+ia-pontos/modelo.joblib
+ia-pontos/_cache/
+ia-pontos/saida/
+painel_config.json
+*.antes_*

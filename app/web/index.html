@@ -41,6 +41,7 @@
       <select id="jogo"></select>
       <button class="bt" id="outro">Outro vídeo…</button>
       <button class="bt" id="pasta">Abrir pasta</button>
+      <button class="bt" id="gerados" title="Gerados › este jogo: os vídeos e estatísticas que você já gerou">Vídeos gerados</button>
       <button class="bt" id="trocar-pasta">Trocar pasta…</button>
       <button class="bt" id="estat">Estatísticas</button>
     </div>
@@ -68,9 +69,10 @@
         <div class="aviso oculto" id="m-aviso"></div>
       </div>
       <div class="transporte">
-        <button class="bt icone" data-acao="voltar" aria-label="Voltar 5 segundos (A)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M11 7l-5 5 5 5M18 7l-5 5 5 5"/></svg></button>
+        <button class="bt icone" data-acao="voltar" aria-label="Voltar (A)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M11 7l-5 5 5 5M18 7l-5 5 5 5"/></svg></button>
         <button class="play" id="m-play" aria-label="Tocar / pausar (Espaço)"></button>
-        <button class="bt icone" data-acao="avancar" aria-label="Avançar 5 segundos (D)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M13 7l5 5-5 5M6 7l5 5-5 5"/></svg></button>
+        <button class="bt icone" data-acao="avancar" aria-label="Avançar (D)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M13 7l5 5-5 5M6 7l5 5-5 5"/></svg></button>
+        <div class="seg" id="m-pulo" role="group" aria-label="Pulo ao voltar/avançar" title="Segundos ao voltar/avançar (Shift = ajuste fino de 1 s)"></div>
         <span class="tempo" id="m-tempo">0:00.00</span>
         <span class="mono fraco" id="m-duracao"></span>
         <label class="ir-para" title="Número do ponto (ex.: 42), tempo (ex.: 12:30) ou lance (ex.: L3). Tecla I.">
@@ -108,8 +110,9 @@
       </section>
       <section class="cursor-info" id="m-cursor"></section>
       <section>
-        <div class="rotulo" style="margin-bottom:8px">Últimos pontos</div>
-        <div class="ultimos" id="m-ultimos"></div>
+        <div class="seg lista-abas" id="m-lista-abas" role="tablist" aria-label="Lista para pular no vídeo">
+          <button data-aba="pontos">Pontos</button><button data-aba="lances">Lances</button></div>
+        <div class="ultimos lista-ir" id="m-lista"></div>
       </section>
     </aside>
   </div>

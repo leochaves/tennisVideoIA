@@ -45,7 +45,7 @@ def calcular(data, primeiro):
         'bp_tidos', 'bp_convertidos', 'games_saque', 'games_saque_ganhos', 'destaques', 'falhas',
         'pontos_devolucao_ganhos', 'pontos_devolucao_jogados')}
     lets = sum(1 for s in segs for a in saques(s) if a['tipo'] == 'let')
-    correcoes = sum(1 for s in segs if s.get('ajuste_placar'))
+    correcoes = sum(1 for s in segs[1:] if s.get('ajuste_placar'))   # no 1º ponto é o placar de quando começou a filmar
     momento = [0]
     seq_atual, seq_quem, maior_seq = 0, None, [0, 0]
     game = []
@@ -119,25 +119,96 @@ def calcular(data, primeiro):
     }
 
 
-def svg_momento(momento, p1, p2):
+def svg_momento(momento, p1, p2, segs=None):
+    """Linha da diferença de pontos, com os games marcados e mini explicações."""
     if len(momento) < 2:
         return ''
-    w, h, pad = 900, 220, 28
+    segs = segs or []
+    w, h, pad, topo, base = 900, 340, 36, 40, 46
     lim = max(3, max(abs(x) for x in momento))
     n = len(momento) - 1
+    meio = topo + (h - topo - base) / 2
+    alt = (h - topo - base) / 2 - 10
     x = lambda i: pad + (w - 2 * pad) * i / n  # noqa: E731
-    y = lambda val: h / 2 - (h / 2 - pad) * val / lim  # noqa: E731
+    y = lambda val: meio - alt * val / lim  # noqa: E731
+    esc = html.escape
+    nomes, cores = [p1, p2], ['var(--p1)', 'var(--p2)']
+    partes = []
+
+    # games: linha fina no fim de cada game, placar de games em cima; set: linha mais forte
+    for i, sg in enumerate(segs, 1):
+        sb, sa = sg.get('score_before', {}), sg.get('score_after', {})
+        fim_set = len(sa.get('sets', [])) != len(sb.get('sets', []))
+        if not fim_set and sa.get('games') == sb.get('games'):
+            continue
+        g = sa['sets'][-1] if fim_set else sa.get('games', [0, 0])
+        xi = x(i)
+        tracejado = '' if fim_set else ' stroke-dasharray="2 3"'
+        partes.append(f'<line x1="{xi:.1f}" y1="{topo - 6}" x2="{xi:.1f}" y2="{h - base + 10}" stroke="var(--linha)" '
+                      f'stroke-width="{2 if fim_set else 1}"{tracejado}/>')
+        rot = f'set {g[0]}-{g[1]}' if fim_set else f'{g[0]}-{g[1]}'
+        partes.append(f'<text x="{xi:.1f}" y="{topo - 10}" class="game{" set" if fim_set else ""}" text-anchor="middle">{rot}</text>')
+
     pts = ' '.join(f'{x(i):.1f},{y(val):.1f}' for i, val in enumerate(momento))
-    area_cima = f'{x(0):.1f},{h / 2} ' + ' '.join(f'{x(i):.1f},{min(y(val), h / 2):.1f}' for i, val in enumerate(momento)) + f' {x(n):.1f},{h / 2}'
-    area_baixo = f'{x(0):.1f},{h / 2} ' + ' '.join(f'{x(i):.1f},{max(y(val), h / 2):.1f}' for i, val in enumerate(momento)) + f' {x(n):.1f},{h / 2}'
-    return f'''<svg viewBox="0 0 {w} {h}" class="grafico" role="img" aria-label="Momento da partida">
-  <polygon points="{area_cima}" fill="var(--p1)" opacity=".18"/>
-  <polygon points="{area_baixo}" fill="var(--p2)" opacity=".18"/>
-  <line x1="{pad}" y1="{h / 2}" x2="{w - pad}" y2="{h / 2}" stroke="var(--linha)" stroke-width="1"/>
+    area_cima = f'{x(0):.1f},{meio} ' + ' '.join(f'{x(i):.1f},{min(y(v), meio):.1f}' for i, v in enumerate(momento)) + f' {x(n):.1f},{meio}'
+    area_baixo = f'{x(0):.1f},{meio} ' + ' '.join(f'{x(i):.1f},{max(y(v), meio):.1f}' for i, v in enumerate(momento)) + f' {x(n):.1f},{meio}'
+
+    def nota(i, val, texto, cor, em_cima):
+        xi, yi = x(i), y(val)
+        anc = 'start' if xi < w * 0.6 else 'end'
+        dx = 6 if anc == 'start' else -6
+        ty = yi - 10 if em_cima else yi + 18
+        return (f'<circle cx="{xi:.1f}" cy="{yi:.1f}" r="4" fill="{cor}"/>'
+                f'<text x="{xi + dx:.1f}" y="{ty:.1f}" class="nota" fill="{cor}" text-anchor="{anc}">{esc(texto)}</text>')
+
+    notas = []
+    # maior sequência de cada um: trecho grosso na cor do jogador
+    for j in (0, 1):
+        melhor, ini_m, atual, ini_a = 0, 0, 0, 0
+        for i, sg in enumerate(segs):
+            if sg['winner'] - 1 == j:
+                if atual == 0:
+                    ini_a = i
+                atual += 1
+                if atual > melhor:
+                    melhor, ini_m = atual, ini_a
+            else:
+                atual = 0
+        if melhor >= 3:
+            trecho = ' '.join(f'{x(i):.1f},{y(momento[i]):.1f}' for i in range(ini_m, ini_m + melhor + 1))
+            notas.append(f'<polyline points="{trecho}" fill="none" stroke="{cores[j]}" stroke-width="5" stroke-linecap="round" opacity=".55"/>')
+            k = ini_m + melhor // 2
+            xi, yi = x(k), y(momento[k])
+            # ao lado de fora da linha: quem sobe, à direita (embaixo); quem desce, à esquerda (em cima)
+            anc = 'start' if j == 0 else 'end'
+            notas.append(f'<text x="{xi + (12 if j == 0 else -12):.1f}" y="{yi + (14 if j == 0 else -4):.1f}" class="nota" '
+                         f'fill="{cores[j]}" text-anchor="{anc}">{melhor} pontos seguidos de {esc(nomes[j])}</text>')
+    # maior vantagem de cada um
+    i_max = max(range(len(momento)), key=lambda i: momento[i])
+    i_min = min(range(len(momento)), key=lambda i: momento[i])
+    if momento[i_max] >= 2:
+        notas.append(nota(i_max, momento[i_max], f'maior vantagem de {nomes[0]}: +{momento[i_max]}', cores[0], True))
+    if momento[i_min] <= -2:
+        notas.append(nota(i_min, momento[i_min], f'maior vantagem de {nomes[1]}: +{-momento[i_min]}', cores[1], False))
+
+    fim_v = momento[-1]
+    final = (f'no fim, {nomes[0]} com {fim_v} ponto{"s" if fim_v > 1 else ""} a mais' if fim_v > 0 else
+             f'no fim, {nomes[1]} com {-fim_v} ponto{"s" if fim_v < -1 else ""} a mais' if fim_v < 0 else 'no fim, empatados em pontos')
+
+    return f'''<p class="explica">Cada ponto de <b style="color:var(--p1)">{esc(p1)}</b> sobe a linha um degrau, cada ponto de
+<b style="color:var(--p2)">{esc(p2)}</b> desce um. Acima do meio, {esc(p1)} tinha ganhado mais pontos até ali; abaixo, {esc(p2)}.
+As linhas pontilhadas são os fins de game, com o placar de games em cima.</p>
+<svg viewBox="0 0 {w} {h}" class="grafico" role="img" aria-label="Momento da partida">
+  {"".join(partes)}
+  <polygon points="{area_cima}" fill="var(--p1)" opacity=".16"/>
+  <polygon points="{area_baixo}" fill="var(--p2)" opacity=".16"/>
+  <line x1="{pad}" y1="{meio}" x2="{w - pad}" y2="{meio}" stroke="var(--fraco)" stroke-width="1" opacity=".6"/>
+  <text x="{pad - 4}" y="{meio + 4}" class="rot" text-anchor="end">=</text>
   <polyline points="{pts}" fill="none" stroke="var(--texto)" stroke-width="2" stroke-linejoin="round"/>
-  <text x="{pad}" y="16" class="rot" fill="var(--p1)">{html.escape(p1)} na frente</text>
-  <text x="{pad}" y="{h - 6}" class="rot" fill="var(--p2)">{html.escape(p2)} na frente</text>
-  <text x="{w - pad}" y="{h - 6}" class="rot" text-anchor="end">ponto {n}</text>
+  {"".join(notas)}
+  <text x="{pad}" y="{h - 8}" class="rot">ponto 1</text>
+  <text x="{w / 2}" y="{h - 8}" class="rot fim" text-anchor="middle">{esc(final)}</text>
+  <text x="{w - pad}" y="{h - 8}" class="rot" text-anchor="end">ponto {n}</text>
 </svg>'''
 
 
@@ -216,11 +287,11 @@ def gerar_html(data, r, p1, p2, primeiro, video):
         ('Lets', str(r['lets'])),
     ]
     if r['correcoes']:
-        cartoes.append(('Correções de placar (????)', str(r['correcoes'])))
+        cartoes.append(('Correções de placar (tecla C)', str(r['correcoes'])))
 
     aviso = '' if primeiro in (1, 2) else (
-        '<p class="aviso">As estatísticas de saque e break point aparecem quando você informa quem sacou o 1º game '
-        '(painel → Gerar vídeo → "Quem sacou o 1º game").</p>')
+        '<p class="aviso">As estatísticas de saque e break point aparecem quando você informa quem saca no começo do vídeo '
+        '(app → Marcar pontos → "Começo do vídeo").</p>')
 
     return f'''<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -251,6 +322,10 @@ tr.secao td {{ border-top:none; padding-top:16px; font-weight:700; color:var(--t
 .barra {{ display:flex; justify-content:center; height:5px; margin-top:5px }}
 .barra span {{ display:block; height:100% }} .b1 {{ background:var(--p1); border-radius:3px 0 0 3px }} .b2 {{ background:var(--p2); border-radius:0 3px 3px 0 }}
 .grafico {{ width:100%; height:auto; display:block }} .rot {{ font-size:12px; fill:var(--fraco) }}
+  .grafico .fim {{ font-size:13px; font-weight:700; fill:var(--texto) }}
+.grafico .game {{ font-size:10px; fill:var(--fraco) }} .grafico .game.set {{ font-weight:700; fill:var(--texto) }}
+.grafico .nota {{ font-size:12px; font-weight:700; paint-order:stroke; stroke:var(--cartao); stroke-width:4px; stroke-linejoin:round }}
+.explica {{ color:var(--fraco); font-size:.85rem; margin:-4px 0 8px; line-height:1.45 }}
 .aviso {{ background:var(--cartao); border:1px dashed var(--linha); border-radius:10px; padding:10px 14px; color:var(--fraco) }}
 </style></head>
 <body><main>
@@ -259,12 +334,52 @@ tr.secao td {{ border-top:none; padding-top:16px; font-weight:700; color:var(--t
 <div class="placar"><span class="j j1">{html.escape(p1)}</span><span class="r">{html.escape(placar or "—")}</span><span class="j j2">{html.escape(p2)}</span></div>
 {aviso}
 <div class="cartoes">{"".join(f'<div class="cartao"><div class="t">{t}</div><div class="val">{html.escape(v)}</div></div>' for t, v in cartoes)}</div>
-<div class="bloco"><h2>Momento da partida</h2>{svg_momento(r["momento"], p1, p2)}</div>
+<div class="bloco"><h2>Momento da partida</h2>{svg_momento(r["momento"], p1, p2, r["segs"])}</div>
 <div class="bloco"><table>
 <tr><th class="j1" style="color:var(--p1)">{html.escape(p1)}</th><th></th><th class="j2" style="color:var(--p2)">{html.escape(p2)}</th></tr>
 {"".join(linhas)}
 </table></div>
 </main></body></html>'''
+
+
+def gerar_png(html, png):
+    """Foto da página (para mandar no WhatsApp), pelo Edge que já vem no Windows. Retorna True se deu."""
+    import shutil
+    import subprocess
+    import tempfile
+    edge = next((c for c in (shutil.which('msedge'),
+                             r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+                             r'C:\Program Files\Microsoft\Edge\Application\msedge.exe') if c and os.path.exists(c)), None)
+    if not edge:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        bruto = os.path.join(tmp, 'pagina.png')
+        subprocess.run([edge, '--headless=new', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=2',
+                        f'--user-data-dir={tmp}', '--window-size=720,3200', f'--screenshot={bruto}',
+                        Path(html).resolve().as_uri()], capture_output=True, timeout=60,
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if not os.path.exists(bruto):
+            return None
+        import cv2
+        import numpy as np
+        img = cv2.imread(bruto)
+        fundo = img[-1].astype(int)   # corta o fundo vazio que sobra embaixo
+        linhas = np.where(np.abs(img.astype(int) - fundo).max(axis=(1, 2)) > 6)[0]
+        if len(linhas):
+            img = img[:min(img.shape[0], linhas[-1] + 48)]
+        ok, buf = cv2.imencode('.png', img)
+        if not ok:
+            return None
+        destino, n = Path(png), 1
+        while True:   # se a imagem anterior estiver aberta em outro programa, salva com outro nome
+            try:
+                destino.write_bytes(buf.tobytes())
+                return destino
+            except OSError:
+                n += 1
+                if n > 20:
+                    return None
+                destino = Path(png).with_name(f'{Path(png).stem} ({n}).png')
 
 
 def main():
@@ -287,8 +402,12 @@ def main():
     e = r['e']
     print(f'{p1} {e["pontos"][0]} x {e["pontos"][1]} {p2} pontos | {len(r["segs"])} pontos marcados')
     print(f'Relatório: {saida}')
+    png = gerar_png(saida, saida.with_suffix('.png'))
+    if png:
+        print(f'Imagem para compartilhar: {png}')
+        print(f'@@saida {png}')
     if a.abrir:
-        os.startfile(saida)
+        os.startfile(png or saida)
 
 
 if __name__ == '__main__':

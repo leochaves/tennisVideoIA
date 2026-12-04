@@ -34,6 +34,7 @@ import time
 import cv2
 import numpy as np
 
+import filtros_cor
 import placar_tv
 
 # o app (app/app.py) liga isto para desenhar a barra de progresso dentro de cada clipe
@@ -48,6 +49,7 @@ QUALIDADE = 'media'
 PLACAR = True           # desenha o placar no video
 VERTICAL = False        # 9:16 seguindo o jogador perto da camera (seguir_jogador.py)
 SEGUIR_BOLA = False     # no vertical, a camera vai ate a bola em movimento
+FILTRO = None           # filtros_cor.Filtro escolhido (--filtro)
 
 
 def _args_qualidade(altura):
@@ -214,6 +216,8 @@ def render_clip(video_path, seg, p1_name, p2_name, out_path, pre, post,
             if VERTICAL:
                 cx, largura = seguir(pos_s - start)
                 frame = seguir_jogador.recortar(frame, cx, out_w, out_h, largura)
+            if FILTRO:
+                frame = FILTRO.aplicar(frame)
             if PLACAR:
                 placar_tv.aplicar(frame, placar)
             proc.stdin.write(frame.tobytes())
@@ -289,6 +293,8 @@ def main():
                     help='original: visualmente igual ao original | alta: 1080p caprichado | media (padrao): 1080p | leve: 720p p/ WhatsApp')
     ap.add_argument('--sem-placar', action='store_true',
                     help='Nao desenha o placar no video')
+    ap.add_argument('--filtro', default='natural', choices=list(filtros_cor.FILTROS),
+                    help='Filtro de cor do video (natural, vivo, saibro, verao, tv, cinema, retro, pb)')
     ap.add_argument('--vertical', action='store_true',
                     help='Video 9:16 (Reels/Shorts) com a camera seguindo o jogador perto da camera')
     ap.add_argument('--seguir-bola', action='store_true',
@@ -303,6 +309,8 @@ def main():
                     help='So pontos com pelo menos N segundos (ex.: 20)')
     ap.add_argument('--top', type=int, default=0,
                     help='So os N pontos mais longos (mantem a ordem do jogo)')
+    ap.add_argument('--ultimo-golpe', type=float, default=0.0,
+                    help='Corta so os ultimos N segundos de cada ponto (ex.: 4.0 para o ultimo golpe)')
     ap.add_argument('--so-falhas', action='store_true',
                     help='Video de lances (tecla B no match_marker)')
     ap.add_argument('--so-destaques', action='store_true',
@@ -326,8 +334,9 @@ def main():
     with open(args.match_json, 'r', encoding='utf-8') as f:
         data = json.load(f)
 
-    global PRIMEIRO_SAQUE, GIRAR, GIROS, QUALIDADE, VERTICAL, PLACAR, SEGUIR_BOLA
+    global PRIMEIRO_SAQUE, GIRAR, GIROS, QUALIDADE, VERTICAL, PLACAR, SEGUIR_BOLA, FILTRO
     SEGUIR_BOLA = args.seguir_bola
+    FILTRO = filtros_cor.Filtro(args.filtro)
     PLACAR = not args.sem_placar
     QUALIDADE = args.qualidade
     VERTICAL = args.vertical
@@ -378,6 +387,18 @@ def main():
         duracoes = [sg['end'] - sg['start'] for sg in segments]
         if duracoes:
             print(f'Filtro de duracao: {len(segments)} pontos, de {min(duracoes):.1f}s a {max(duracoes):.1f}s')
+    if args.ultimo_golpe > 0 and not args.so_falhas:
+        cortados = []
+        for sg in segments:
+            sg = dict(sg)
+            novo_ini = round(sg['end'] - args.ultimo_golpe, 3)
+            if novo_ini > sg['start']:
+                sg['start'] = novo_ini
+                sg['duration'] = round(sg['end'] - sg['start'], 3)
+                sg['_ult_golpe'] = True
+            cortados.append(sg)
+        segments = cortados
+        print(f'Ultimo golpe: recortando os ultimos {args.ultimo_golpe:g}s de cada ponto ({len(segments)} pontos)')
     p1_name  = args.p1 or data.get('players', {}).get('p1', 'Jogador 1')
     p2_name  = args.p2 or data.get('players', {}).get('p2', 'Jogador 2')
 
@@ -429,7 +450,7 @@ def main():
             anteriores = seg.get('saques_anteriores') or (
                 [dict(seg['falta_1o_saque'], tipo='falta')] if seg.get('falta_1o_saque') else [])
             do_ponto = []   # clipes deste ponto: saques anteriores (se pedidos) e o ponto
-            if args.com_faltas and not args.sem_faltas:
+            if args.com_faltas and not args.sem_faltas and not (args.ultimo_golpe > 0):
                 # saques anteriores (faltas e lets) entram antes do ponto, na ordem
                 for k, sq in enumerate(anteriores, 1):
                     sq_tmp = os.path.join(tmpdir, f'ponto_{idx:03d}_saque{k}.mp4')
@@ -440,8 +461,9 @@ def main():
             clip_name = f"{'lance' if seg.get('selo') else 'ponto'}_{idx:03d}.mp4"
             clip_tmp  = os.path.join(tmpdir, clip_name)
 
+            pre_clipe = 0.0 if seg.get('_ult_golpe') else args.pre
             ok = render_clip(args.video, seg, p1_name, p2_name,
-                             clip_tmp, args.pre, args.post, total_dur)
+                             clip_tmp, pre_clipe, args.post, total_dur)
             if ok:
                 do_ponto.append(clip_tmp)
                 clip_paths += do_ponto

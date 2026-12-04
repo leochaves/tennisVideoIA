@@ -16,8 +16,8 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(RAIZ, 'scripts'))
 
 from match_marker import (  # noqa: E402
-    TennisScore, ajustar_borda, editor_de_placar, fmt_time, inicio_ponto, lances, limpar_vazio,
-    migrar, mudar_editor, n_faltas, ponto_no_cursor, recalcular, revisando, saques_ant,
+    TennisScore, ajustar_borda, alternar_tb_editor, editor_de_placar, fmt_time, inicio_ponto, lances, limpar_vazio,
+    migrar, mudar_editor, n_faltas, normalizar_regras, ponto_no_cursor, recalcular, revisando, saques_ant,
     save_json, snapshot_do_editor, texto_do_editor,
 )
 
@@ -29,24 +29,31 @@ def caminho_sugestoes(match_path):
 
 
 class Sessao:
-    def __init__(self, video_path, out_path, p1, p2, duracao, fps, tags=None):
+    def __init__(self, video_path, out_path, p1, p2, duracao, fps, tags=None, ultimo_golpe_s=4.0, regras=None):
         self.video_path, self.out_path = video_path, out_path
         self.p1, self.p2 = p1, p2
         self.tags = list(tags or [])   # do painel: ao fechar um lance, 1-9 marcam essas tags
+        self.ultimo_golpe_s = max(0.5, float(ultimo_golpe_s or 4.0))
         self.duracao, self.fps = duracao, fps
-        self.score = TennisScore()
+        regras_efetivas = normalizar_regras(regras)
+        self.score = TennisScore(regras_efetivas)
         self.state = {
             'pos_s': 0.0, 'duration': duracao, 'mark_start': None,
             'editando_placar': None, 'ajuste_pendente': None,
             'bloopers': [], 'blooper_inicio': None, 'blooper_pendente': None,
             'anteriores': [], 'destaque': False, 'desfazer': [], 'apagar': None,
             'segments': [], 'game_start': None, 'awaiting_winner': False, 'pending_seg': None,
+            'regras': regras_efetivas,
         }
         self.msg, self.msg_t = '', 0.0
         self.pos_inicial = 0.0
         if os.path.exists(out_path):
             with open(out_path, encoding='utf-8') as f:
                 anterior = json.load(f)
+            if anterior.get('regras') and regras is None:
+                regras_efetivas = normalizar_regras(anterior['regras'])
+                self.score = TennisScore(regras_efetivas)
+                self.state['regras'] = regras_efetivas
             segs = sorted(anterior.get('segments', []), key=lambda x: x['start'])
             for sg in segs:
                 migrar(sg)
@@ -140,9 +147,12 @@ class Sessao:
         editor = None
         if ed is not None:
             alvo = ed['alvo']
+            tb_em = self.score.regras.get('tb_em', 6)
+            tb_modo = ed.get('tb_modo') or ('tb' if ed['games'] == [tb_em, tb_em] else None)
             editor = {
                 'titulo': 'antes do próximo ponto' if alvo == 'proximo' else f'antes do ponto {alvo["index"]}',
                 'campos': [texto_do_editor(ed, i) for i in range(4)], 'sel': ed['sel'],
+                'tb_modo': tb_modo,
                 'pode_remover': alvo != 'proximo' and bool(alvo.get('ajuste_placar')),
             }
         if st['awaiting_winner']:
@@ -180,13 +190,14 @@ class Sessao:
         dentro = next((b for b in st['bloopers'] if b['start'] - 1.0 <= t <= b['end'] + 1.0), None)
         if dentro is not None:
             return dentro
-        return max(st['bloopers'], key=lambda b: b['start']) if st['bloopers'] else None
+        recentes = [b for b in st['bloopers'] if b['end'] <= t and t - b['end'] <= 5.0]   # acabou de fechar
+        return max(recentes, key=lambda b: b['end']) if recentes else None
 
     def alternar_tag(self, tag, pos):
         self.state['pos_s'] = pos
         bl = self.lance_alvo()
         if bl is None:
-            self.notify('Marque um lance com B antes de colocar tags')
+            self.notify('O vídeo não está num lance: vá até um lance (ou marque um com B) para colocar tags')
             return
         tags = bl.setdefault('tags', [])
         if tag in tags:
@@ -219,6 +230,8 @@ class Sessao:
                 mudar_editor(ed, +1)
             elif k in ('down', '-'):
                 mudar_editor(ed, -1)
+            elif k in ('tb', 't'):
+                alternar_tb_editor(ed)
             elif k == 'esc':
                 st['editando_placar'] = None
                 self.notify('Correção de placar cancelada')
@@ -432,8 +445,8 @@ class Sessao:
             else:
                 sg = ponto_no_cursor(st, folga=0.0) if revisando(st) else None
                 self._pausar = True
-                st['editando_placar'] = editor_de_placar(sg['score_before'], sg) if sg is not None \
-                    else editor_de_placar(score.snapshot(), 'proximo')
+                st['editando_placar'] = editor_de_placar(sg['score_before'], sg, score.regras) if sg is not None \
+                    else editor_de_placar(score.snapshot(), 'proximo', score.regras)
 
         elif k == 'h':
             if st['mark_start'] is not None or st['anteriores']:
@@ -522,6 +535,31 @@ class Sessao:
             else:
                 alvo = st['segments'][-1]['end'] + 1.0 if st['segments'] else (st['game_start'] or 0.0)
                 self.notify('Continuando de onde parou')
+            if alvo is not None:
+                self._pausar = True
+                self._ir = max(0.0, min(self.duracao, alvo))
+
+        elif k in ('fim_prox', 'fim_ant'):
+            segs = sorted(st['segments'], key=lambda x: x['start'])
+            janela = self.ultimo_golpe_s
+            fins = [(max(sg['start'], sg['end'] - janela), sg) for sg in segs]
+            alvo = None
+            if k == 'fim_prox':
+                prox = [(t_alvo, sg) for t_alvo, sg in fins if t_alvo > st['pos_s'] + 0.3]
+                if prox:
+                    alvo, sg = prox[0]
+                    quem = [self.p1, self.p2][sg['winner'] - 1]
+                    self.notify(f'Último golpe · Ponto {sg["index"]} (ponto de {quem})')
+                else:
+                    self.notify('Não há próximo ponto marcado')
+            else:
+                ant = [(t_alvo, sg) for t_alvo, sg in fins if t_alvo < st['pos_s'] - 1.5]
+                if ant:
+                    alvo, sg = ant[-1]
+                    quem = [self.p1, self.p2][sg['winner'] - 1]
+                    self.notify(f'Último golpe · Ponto {sg["index"]} (ponto de {quem})')
+                else:
+                    self.notify('Não há ponto anterior')
             if alvo is not None:
                 self._pausar = True
                 self._ir = max(0.0, min(self.duracao, alvo))

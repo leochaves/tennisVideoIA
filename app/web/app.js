@@ -29,14 +29,41 @@ function placarVisual(snap, p1, p2) {
 
 /* ═════════════════════════════ PAINEL ═════════════════════════════ */
 const P = {
-  videos: [], atual: null, tags: [], match: null, config: {}, vista: 'gerar', p1: 'Leo', p2: 'Rodrigo',
+  videos: [], atual: null, tags: [], match: null, config: {}, vista: 'gerar', p1: 'Jogador 1', p2: 'Jogador 2', pulo: 5,
   preparo: null,
-  g: { modo: 'todos', vencedor: 0, tags: [], usarMin: false, min: 20, usarTop: false, top: 10, faltas: false, pre: 1, post: 2.5, qualidade: 'media', vertical: false, bola: false, semPlacar: false, separados: false },
+  g: { modo: 'todos', vencedor: 0, tags: [], usarMin: false, min: 20, usarTop: false, top: 10, usarUltGolpe: false, ultGolpe: 4, faltas: false, pre: 1, post: 2.5, qualidade: 'media', vertical: false, bola: false, semPlacar: false, separados: false },
 };
+const PULOS_PADRAO = [1, 2, 5, 10];
+const fmtPulo = (s) => `${String(s).replace('.', ',')} s`;
+const REGRAS_PADRAO = { games_set: 6, tb_em: 6, tb_pts: 7, super_tb: false, super_tb_pts: 10 };
+const FORMATOS_PLACAR = [
+  ['padrao', 'Sets de 6 (TB 7)', { games_set: 6, tb_em: 6, tb_pts: 7, super_tb: false, super_tb_pts: 10 }],
+  ['super_tb', '2 sets + Super TB 10', { games_set: 6, tb_em: 6, tb_pts: 7, super_tb: true, super_tb_pts: 10 }],
+  ['set8', 'Set de 8 (TB 8-8)', { games_set: 8, tb_em: 8, tb_pts: 7, super_tb: false, super_tb_pts: 10 }],
+  ['custom', 'Personalizado', null],
+];
+const regrasAtuais = () => ({ ...REGRAS_PADRAO, ...(P.config?.regras || P.match?.regras || {}) });
+function presetDasRegras(r) {
+  for (const [id, , base] of FORMATOS_PLACAR) {
+    if (base && Object.keys(base).every((k) => Boolean(r[k]) === Boolean(base[k]) && +r[k] === +base[k])) return id;
+  }
+  return 'custom';
+}
+async function salvarRegras(novas) {
+  if (!P.atual) return;
+  const r = await api().salvar_regras(P.atual, novas);
+  if (r && r.erro) return alert(r.erro);
+  P.config = { ...(P.config || {}), regras: r.regras };
+  if (r.match) P.match = r.match;
+  desenharTudo();
+}
 
 async function iniciar() {
   const r = await api().inicio();
   P.videos = r.videos; P.tags = r.tags; P.atalhos = { ...PADRAO_ATALHOS, ...(r.atalhos || {}) };
+  P.g.ultGolpe = +(r.ultimo_golpe_s || 4);
+  P.pulo = +(r.pulo_s || 5);
+  P.filtros = r.filtros || []; P.g.filtro = r.filtro || 'natural';
   P.pasta = r.pasta; P.semPasta = !!r.sem_pasta;
   $('#trocar-pasta').title = `Pasta dos vídeos: ${r.pasta}`;
   $('#jogo').innerHTML = P.videos.map((v) => `<option value="${esc(v.caminho)}">${esc(v.nome)}</option>`).join('');
@@ -56,6 +83,10 @@ async function iniciar() {
     if (r2 && r2.erro) alert(r2.erro);
   });
   $('#trocar-pasta').addEventListener('click', trocarPasta);
+  $('#gerados').addEventListener('click', async () => {
+    const r2 = await api().abrir_gerados(P.atual);
+    if (r2 && r2.erro) alert(r2.erro);
+  });
   $('#estat').addEventListener('click', async () => {
     if (!P.match) return alert('Marque os pontos deste jogo antes.');
     const r2 = await api().estatisticas(P.atual);
@@ -81,6 +112,7 @@ async function carregar(video) {
   const r = await api().carregar(video);
   P.match = r.match || null;
   P.config = r.config || {};
+  P.formatoCustom = false;
   if (P.match && P.match.players) { P.p1 = P.match.players.p1 || P.p1; P.p2 = P.match.players.p2 || P.p2; }
   P.g.tags = P.g.tags.filter((t) => tagsDisponiveis().includes(t));
   desenharTudo();
@@ -144,18 +176,27 @@ function nomeSaida() {
   if (g.modo === 'falhas') { partes.push('lances'); g.tags.forEach((t) => partes.push(t.replace(/[^\p{L}\p{N}_]+/gu, '') || 'tag')); }
   if (g.usarMin) partes.push(`min${g.min}s`);
   if (g.usarTop) partes.push(`top${g.top}`);
+  if (g.usarUltGolpe && g.modo !== 'falhas') partes.push(`ult${String(g.ultGolpe).replace('.', 'p')}s`);
+  if (!partes.length) partes.push('highlights');
   if (g.vertical) partes.push(g.bola ? 'vertical_bola' : 'vertical');
   if (g.semPlacar) partes.push('semplacar');
-  const nome = P.atual.split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
-  return `${nome}_${partes.join('_') || 'highlights'}${g.separados ? '' : '.mp4'}`;
+  if (g.filtro && g.filtro !== 'natural') partes.push(g.filtro);
+  const jogo = P.atual.split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+  const grupo = g.modo === 'falhas' ? (g.tags.map((t) => t.replace(/[<>:"/\\|?*]+/g, '').trim()).filter(Boolean).join(', ') || 'lances')
+    : g.modo === 'destaques' ? 'melhores' : 'pontos';
+  return `Gerados › ${jogo} › ${grupo} › ${partes.join('_') || 'highlights'}${g.separados ? '' : '.mp4'}`;
 }
 
 function vistaGerar() {
   const g = P.g, segs = filtrados();
   const mbps = QUALIDADES.find((q) => q[0] === g.qualidade)[2];
-  let total = segs.reduce((n, s) => n + s.end - s.start + g.pre + g.post, 0);
-  if (g.faltas && g.modo !== 'falhas') total += segs.reduce((n, s) => n + saques(s).reduce((m, a) => m + a.end - a.start + g.pre + 0.5, 0), 0);
   const lance = g.modo === 'falhas';
+  const ultGolpe = g.usarUltGolpe && !lance;
+  let total = segs.reduce((n, s) => {
+    const dur = s.end - s.start;
+    return n + (ultGolpe && dur > g.ultGolpe ? g.ultGolpe + g.post : dur + g.pre + g.post);
+  }, 0);
+  if (g.faltas && !lance && !ultGolpe) total += segs.reduce((n, s) => n + saques(s).reduce((m, a) => m + a.end - a.start + g.pre + 0.5, 0), 0);
   const tags = tagsDisponiveis();
   const contagem = (t) => (P.match?.bloopers || []).filter((b) => (b.tags || []).includes(t)).length;
   const giros = P.config.giros || [];
@@ -167,9 +208,9 @@ function vistaGerar() {
     const quem = s.winner === 1 ? P.p1 : s.winner === 2 ? P.p2 : 'sem jogador';
     const desc = lance ? `lance de ${quem}` : `${quem} · ${s.score_before?.point_str ?? ''} → ${s.score_after?.point_str ?? ''}`;
     const etqs = [...(s.destaque ? ['destaque'] : []), ...(s.tags || [])].map((t) => `<span class="etq">${esc(t)}</span>`).join(' ');
-    return `<div class="item"><span class="mono fraco">#${s.index}</span><span class="mono">${fmtMin(s.start)}</span>
+    return `<div class="item"><span class="mono fraco">#${s.index}</span><span class="mono">${fmtMin(ultGolpe ? Math.max(s.start, s.end - g.ultGolpe) : s.start)}</span>
       <div style="display:flex;flex-direction:column;gap:4px;min-width:0"><span style="display:flex;gap:8px;align-items:center"><span class="ponto-cor" style="background:${cor}"></span>${esc(desc)}</span>${etqs ? `<span>${etqs}</span>` : ''}</div>
-      <span class="mono fraco">${(s.end - s.start).toFixed(1)}s</span></div>`;
+      <span class="mono fraco">${(ultGolpe ? Math.min(s.end - s.start, g.ultGolpe) : s.end - s.start).toFixed(1)}s</span></div>`;
   }).join('');
   $('#vista').innerHTML = `<div class="colunas">
     <section class="cartao filtros">
@@ -181,21 +222,26 @@ function vistaGerar() {
       <div class="grupo"><span class="rotulo">${lance ? 'Lance de' : 'Pontos ganhos por'}</span>${seg([[0, 'Os dois'], [1, P.p1], [2, P.p2]], g.vencedor, 'venc')}</div>
       <div class="grupo"><span class="rotulo">Saída</span>${seg([['um', 'Um vídeo só'], ['varios', lance ? 'Um vídeo por lance' : 'Um vídeo por ponto']], g.separados ? 'varios' : 'um', 'saida')}</div>
       <div class="grupo"><span class="rotulo">Formato</span>${seg([['h', 'Horizontal (16:9)'], ['v', 'Vertical · segue o jogador'], ['b', 'Vertical · segue a bola (mais lento)']], !g.vertical ? 'h' : g.bola ? 'b' : 'v', 'fmt')}</div>
+      <div class="grupo"><span class="rotulo">Cor</span><div class="filtros-cor" role="group" aria-label="Filtro de cor">
+        ${(P.filtros || []).map((f) => `<button class="filtro-cor ${g.filtro === f.id ? 'on' : ''}" data-filtro="${f.id}" aria-pressed="${g.filtro === f.id}">
+          <span class="amostra">${P.previaCor?.video === P.atual && P.previaCor.imagens?.[f.id] ? `<img src="${P.previaCor.imagens[f.id]}" alt="">` : ''}</span><span>${esc(f.nome)}</span></button>`).join('')}
+      </div></div>
       <div class="duas">
         <div class="caixa"><input type="checkbox" id="g-umin" ${g.usarMin ? 'checked' : ''}><label for="g-umin">Duração mínima</label><input type="number" id="g-min" min="1" max="120" value="${g.min}" aria-label="Segundos"><span class="fraco">s</span></div>
         <div class="caixa"><input type="checkbox" id="g-utop" ${g.usarTop ? 'checked' : ''}><label for="g-utop">Só os mais longos</label><input type="number" id="g-top" min="1" max="500" value="${g.top}" aria-label="Quantidade"></div>
       </div>
+      ${lance ? '' : `<div class="caixa"><input type="checkbox" id="g-uult" ${g.usarUltGolpe ? 'checked' : ''}><label for="g-uult">Só o último golpe (últimos</label><input type="number" id="g-ult" step="0.5" min="1" max="20" value="${g.ultGolpe}" aria-label="Segundos do último golpe"><span class="fraco">s de cada ponto)</span></div>`}
       <details ${P.ajustesAbertos ? 'open' : ''} id="g-ajustes"><summary>Ajustes do vídeo</summary>
         <div class="duas" style="margin-top:14px">
           <div class="campo"><label for="g-q">Qualidade</label><select id="g-q">${QUALIDADES.map(([v, l]) => `<option value="${v}" ${v === g.qualidade ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-          <div class="campo"><label for="g-saque">Quem sacou o 1º game (bolinha no placar)</label><select id="g-saque">
-            <option value="0">Não mostrar</option><option value="1" ${P.config.primeiro_saque === 1 ? 'selected' : ''}>${esc(P.p1)}</option><option value="2" ${P.config.primeiro_saque === 2 ? 'selected' : ''}>${esc(P.p2)}</option></select></div>
+          <div class="campo"><label for="g-saque">Quem saca no começo do vídeo (bolinha no placar)</label><select id="g-saque">
+            <option value="0">Não mostrar</option><option value="1" ${P.config.saque_inicio === 1 ? 'selected' : ''}>${esc(P.p1)}</option><option value="2" ${P.config.saque_inicio === 2 ? 'selected' : ''}>${esc(P.p2)}</option></select></div>
           <div class="campo"><span>Margem antes / depois (s)</span><div style="display:flex;gap:8px;align-items:center">
             <input type="number" id="g-pre" step="0.5" min="0" max="10" value="${g.pre}" style="width:72px" aria-label="Margem antes">
             <input type="number" id="g-post" step="0.5" min="0" max="10" value="${g.post}" style="width:72px" aria-label="Margem depois"></div></div>
           <div class="campo"><span>Câmera</span><div style="display:flex;gap:8px;align-items:center"><span class="mono">${giroTxt}</span><button class="bt" id="g-giro" style="min-height:40px">Endireitar…</button></div></div>
           <label style="display:flex;gap:10px;align-items:center;grid-column:span 2"><input type="checkbox" id="g-placar" ${g.semPlacar ? '' : 'checked'}>Mostrar o placar no vídeo</label>
-          ${lance ? '' : `<label style="display:flex;gap:10px;align-items:center;grid-column:span 2"><input type="checkbox" id="g-faltas" ${g.faltas ? 'checked' : ''}>Incluir os saques anteriores (faltas e lets) antes do ponto</label>`}
+          ${lance || ultGolpe ? '' : `<label style="display:flex;gap:10px;align-items:center;grid-column:span 2"><input type="checkbox" id="g-faltas" ${g.faltas ? 'checked' : ''}>Incluir os saques anteriores (faltas e lets) antes do ponto</label>`}
         </div></details>
     </section>
     <section class="previa">
@@ -214,7 +260,26 @@ function vistaGerar() {
   const V = $('#vista');
   V.querySelectorAll('[data-modo]').forEach((b) => b.onclick = () => { g.modo = b.dataset.modo; vistaGerar(); });
   V.querySelectorAll('[data-saida]').forEach((b) => b.onclick = () => { g.separados = b.dataset.saida === 'varios'; vistaGerar(); });
-  V.querySelectorAll('[data-fmt]').forEach((b) => b.onclick = () => { g.vertical = b.dataset.fmt !== 'h'; g.bola = b.dataset.fmt === 'b'; vistaGerar(); });
+  V.querySelectorAll('[data-fmt]').forEach((b) => b.onclick = async () => {
+    if (b.dataset.fmt !== 'h') {
+      const x = P.extraVertical || (P.extraVertical = await api().extra_vertical());
+      if (x && !x.instalado) {
+        if (confirm(`O vídeo vertical usa uma IA que acha o jogador e a bola na imagem. Ela é um pacote extra de ${x.tamanho} `
+          + `(${x.nvidia ? 'versão para a sua placa NVIDIA' : 'versão para o processador: funciona, mas é bem mais lenta'}).
+
+`
+          + 'Baixar agora? O andamento aparece no quadro Tarefa; depois é só escolher o vertical de novo.')) {
+          const r = await api().instalar_extra_vertical();
+          if (r && r.erro) alert(r.erro);
+          P.extraVertical = null;
+        }
+        return;
+      }
+    }
+    g.vertical = b.dataset.fmt !== 'h'; g.bola = b.dataset.fmt === 'b'; vistaGerar();
+  });
+  V.querySelectorAll('[data-filtro]').forEach((b) => b.onclick = () => { g.filtro = b.dataset.filtro; api().salvar_filtro(g.filtro); vistaGerar(); });
+  carregarPreviaCor();
   V.querySelectorAll('[data-venc]').forEach((b) => b.onclick = () => { g.vencedor = +b.dataset.venc; vistaGerar(); });
   V.querySelectorAll('[data-tag]').forEach((b) => b.onclick = () => {
     const t = b.dataset.tag; g.tags = g.tags.includes(t) ? g.tags.filter((x) => x !== t) : [...g.tags, t]; vistaGerar();
@@ -222,20 +287,38 @@ function vistaGerar() {
   const liga = (id, fn) => { const e = $(id); if (e) e.onchange = () => { fn(e); vistaGerar(); }; };
   liga('#g-umin', (e) => g.usarMin = e.checked); liga('#g-min', (e) => g.min = Math.max(1, +e.value || 20));
   liga('#g-utop', (e) => g.usarTop = e.checked); liga('#g-top', (e) => g.top = Math.max(1, +e.value || 10));
+  liga('#g-uult', (e) => g.usarUltGolpe = e.checked);
+  liga('#g-ult', (e) => { g.ultGolpe = Math.max(1, Math.min(20, +e.value || 4)); api().salvar_ultimo_golpe(g.ultGolpe); });
   liga('#g-q', (e) => g.qualidade = e.value); liga('#g-pre', (e) => g.pre = Math.max(0, +e.value || 0));
   liga('#g-post', (e) => g.post = Math.max(0, +e.value || 0)); liga('#g-faltas', (e) => g.faltas = e.checked);
   liga('#g-placar', (e) => g.semPlacar = !e.checked);
-  liga('#g-saque', async (e) => { P.config = await api().salvar_config_video(P.atual, { primeiro_saque: +e.value || null }); });
+  liga('#g-saque', async (e) => { P.config = await api().salvar_config_video(P.atual, { saque_inicio: +e.value || null, primeiro_saque: null }); });
   $('#g-ajustes').ontoggle = (e) => { P.ajustesAbertos = e.target.open; };
   $('#g-giro').onclick = abrirGiro;
   $('#g-gerar').onclick = () => gerar(false);
 }
 
+async function carregarPreviaCor() {
+  const video = P.atual;
+  if (!video || P.previaCor?.video === video) return;
+  P.previaCor = { video, imagens: null };
+  const r = await api().previa_filtros(video);
+  if (P.previaCor.video !== video) return;
+  P.previaCor.imagens = r && r.imagens;
+  if (P.vista === 'gerar' && P.previaCor.imagens) {
+    document.querySelectorAll('[data-filtro] .amostra').forEach((m) => {
+      const src = P.previaCor.imagens[m.parentElement.dataset.filtro];
+      if (src) m.innerHTML = `<img src="${src}" alt="">`;
+    });
+  }
+}
+
 async function gerar(substituir) {
   const g = P.g;
   const o = { modo: g.modo, tags: g.modo === 'falhas' ? g.tags : [], vencedor: g.vencedor, nome_vencedor: g.vencedor === 1 ? P.p1 : P.p2,
-    min: g.usarMin ? +g.min : 0, top: g.usarTop ? +g.top : 0, faltas: g.faltas && g.modo !== 'falhas', pre: g.pre, post: g.post,
-    qualidade: g.qualidade, vertical: g.vertical, seguir_bola: g.vertical && g.bola, separados: g.separados, sem_placar: g.semPlacar, substituir };
+    min: g.usarMin ? +g.min : 0, top: g.usarTop ? +g.top : 0, ultimo_golpe: g.usarUltGolpe && g.modo !== 'falhas' ? +g.ultGolpe : 0,
+    faltas: g.faltas && g.modo !== 'falhas' && !g.usarUltGolpe, pre: g.pre, post: g.post,
+    qualidade: g.qualidade, vertical: g.vertical, seguir_bola: g.vertical && g.bola, separados: g.separados, sem_placar: g.semPlacar, filtro: g.filtro, substituir };
   const r = await api().gerar(P.atual, o);
   if (r && r.existe) { if (confirm(`${r.existe} já existe. Substituir?`)) gerar(true); return; }
   if (r && r.erro) alert(r.erro);
@@ -332,8 +415,10 @@ const ACOES = [
   ['s', 'Começar / fechar o ponto', 's'], ['f', 'Falta no saque', 'f'], ['l', 'Let', 'l'], ['h', 'Destaque do ponto', 'h'],
   ['b', 'Lance: início / fim', 'b'], ['t', 'Tags do lance (+ número)', 't'], ['c', 'Corrigir placar', 'c'], ['z', 'Desfazer', 'z'],
   ['x', 'Apagar lance / ponto (2 vezes)', 'x'], ['g', 'Início do jogo', 'g'], ['e', 'Voltar a marcar', 'e'], ['ir', 'Ir para ponto / tempo / lance', 'i'],
-  ['n', 'Próximo lance', 'n'], ['p', 'Lance anterior', 'p'], ['[', 'Início do ponto aqui (revisão)', '['], [']', 'Fim do ponto aqui (revisão)', ']'],
-  ['play', 'Tocar / pausar', ' '], ['voltar', 'Voltar 5 s', 'a'], ['avancar', 'Avançar 5 s', 'd'], ['quadro-', 'Quadro anterior', ','],
+  ['n', 'Próximo lance', 'n'], ['p', 'Lance anterior', 'p'],
+  ['fim_prox', 'Último golpe (próximo ponto)', 'u'], ['fim_ant', 'Último golpe (ponto anterior)', 'y'],
+  ['[', 'Início do ponto aqui (revisão)', '['], [']', 'Fim do ponto aqui (revisão)', ']'],
+  ['play', 'Tocar / pausar', ' '], ['voltar', 'Voltar (pulo)', 'a'], ['avancar', 'Avançar (pulo)', 'd'], ['quadro-', 'Quadro anterior', ','],
   ['quadro+', 'Próximo quadro', '.'], ['vel-', 'Mais devagar', '-'], ['vel+', 'Mais rápido', '+'], ['sair', 'Salvar e voltar ao painel', 'q'],
   ['nova', 'Nova tag (ao fechar um lance)', 'n'],
 ];
@@ -357,8 +442,17 @@ function acaoDaTecla(k) {
   return null;
 }
 
+/** Games antes do 1º ponto filmado: a correção do 1º ponto, ou o que foi guardado para quando ele for marcado. */
+function placarInicial() {
+  const segs = (P.match?.segments || []).slice().sort((a, b) => a.start - b.start);
+  if (segs.length) return segs[0].ajuste_placar?.games || [0, 0];
+  return P.config?.placar_inicial || [0, 0];
+}
+
 function vistaMarcar() {
   const pr = P.preparo;
+  const reg = regrasAtuais();
+  const preset = P.formatoCustom ? 'custom' : presetDasRegras(reg);
   const continuar = P.match?.segments?.length ? `Continua de onde parou: ponto ${P.match.segments.length + 1}.` : 'Começa do início do vídeo.';
   $('#vista').innerHTML = `<div class="colunas">
     <section class="cartao" style="flex:2 1 420px;min-width:0;display:flex;flex-direction:column;gap:20px">
@@ -367,10 +461,38 @@ function vistaMarcar() {
         <div class="campo"><label for="p1" style="display:flex;gap:8px;align-items:center"><span class="ponto-cor" style="background:var(--p1)"></span>Jogador 1</label><input type="text" id="p1" value="${esc(P.p1)}"></div>
         <div class="campo"><label for="p2" style="display:flex;gap:8px;align-items:center"><span class="ponto-cor" style="background:var(--p2)"></span>Jogador 2</label><input type="text" id="p2" value="${esc(P.p2)}"></div>
       </div>
-      <button class="bt primario grande" id="abrir-marcador" ${pr ? 'disabled' : ''}>${ICONE_PLAY} Abrir marcador</button>
-      ${pr ? `<div style="display:flex;flex-direction:column;gap:8px"><b>Preparando o vídeo para o marcador… ${pr.pct.toFixed(0)}%</b>
+      <div class="campo"><span>Formato do placar (deste jogo)</span>
+        <div class="seg" role="group">${FORMATOS_PLACAR.map(([id, rot]) => `<button class="${preset === id ? 'on' : ''}" data-formato="${id}">${esc(rot)}</button>`).join('')}</div>
+        ${preset === 'custom' ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:8px">
+          <label class="fraco" style="display:flex;gap:6px;align-items:center">Games/set <input type="number" id="r-gset" min="1" max="12" value="${reg.games_set}" style="width:58px;height:36px"></label>
+          <label class="fraco" style="display:flex;gap:6px;align-items:center">TB em <input type="number" id="r-tbem" min="1" max="12" value="${reg.tb_em}" style="width:58px;height:36px"></label>
+          <label class="fraco" style="display:flex;gap:6px;align-items:center">Pts TB <input type="number" id="r-tbpts" min="3" max="30" value="${reg.tb_pts}" style="width:58px;height:36px"></label>
+          <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="r-stb" ${reg.super_tb ? 'checked' : ''}>Super TB no 3º set</label>
+          ${reg.super_tb ? `<label class="fraco" style="display:flex;gap:6px;align-items:center">Pts <input type="number" id="r-stbpts" min="5" max="30" value="${reg.super_tb_pts}" style="width:58px;height:36px"></label>` : ''}
+        </div>` : ''}
+      </div>
+      <div class="campo"><span>Começo do vídeo (vale para o placar e as estatísticas de saque)</span>
+        <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+          <div style="display:flex;gap:8px;align-items:center"><span class="fraco">Quem saca no 1º ponto do vídeo</span>
+            <div class="seg" role="group" aria-label="Quem saca no começo do vídeo">${[[0, 'Não sei'], [1, P.p1], [2, P.p2]].map(([v, l]) =>
+              `<button class="${(P.config?.saque_inicio || 0) === v ? 'on' : ''}" data-saque="${v}">${esc(l)}</button>`).join('')}</div></div>
+          <div style="display:flex;gap:8px;align-items:center"><span class="fraco">Games quando começou a filmar</span>
+            <span style="color:var(--p1)">${esc(P.p1)}</span><input type="number" id="ini-g1" min="0" max="12" value="${placarInicial()[0]}" style="width:58px;height:40px" aria-label="Games de ${esc(P.p1)}">
+            <span class="fraco">×</span><input type="number" id="ini-g2" min="0" max="12" value="${placarInicial()[1]}" style="width:58px;height:40px" aria-label="Games de ${esc(P.p2)}"><span style="color:var(--p2)">${esc(P.p2)}</span></div>
+        </div></div>
+      <div class="campo"><span>Pulo ao voltar / avançar (${esc(K('voltar'))} / ${esc(K('avancar'))} ou setas · Shift = 1 s)</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <div class="seg" role="group">${[0.5, 1, 2, 5, 10].map((v) => `<button class="${P.pulo === v ? 'on' : ''}" data-pulo="${v}">${String(v).replace('.', ',')}s</button>`).join('')}</div>
+          <input type="number" id="m-pulo-cfg" step="0.5" min="0.1" max="60" value="${P.pulo}" style="width:76px;height:44px" aria-label="Pulo em segundos"><span class="fraco">s</span>
+        </div></div>
+      <button class="bt primario grande" id="abrir-marcador" ${pr && !pr.erro ? 'disabled' : ''}>${ICONE_PLAY} Abrir marcador</button>
+      ${pr && pr.erro ? `<div style="display:flex;flex-direction:column;gap:8px;border:1px solid rgba(255,122,138,.4);border-radius:10px;padding:12px 14px">
+        <b style="color:#FF7A8A">${esc(pr.erro)}</b>
+        <span class="fraco">O app tentou pela placa de vídeo e pelo processador. Confira se o arquivo abre no VLC; se abrir, tente de novo.</span>
+        <button class="bt" id="tentar-preparo" style="align-self:flex-start">Tentar de novo</button></div>`
+      : pr ? `<div style="display:flex;flex-direction:column;gap:8px"><b>Preparando o vídeo para o marcador… ${pr.pct.toFixed(0)}%</b>
         <div style="height:6px;background:var(--campo);border-radius:3px;overflow:hidden"><div style="height:100%;width:${pr.pct}%;background:var(--acento)"></div></div>
-        <span class="fraco">Este vídeo é HEVC (H.265), que o player não toca. O app faz uma cópia leve só para marcar, uma vez por jogo; os vídeos gerados continuam saindo do original.</span></div>`
+        <span class="fraco">Este vídeo é HEVC (H.265), que o player não toca. O app faz uma cópia leve só para marcar, uma vez por jogo${pr.etapa === 'processador' ? ' (pelo processador: mais lento)' : ''}; os vídeos gerados continuam saindo do original.</span></div>`
         : `<span class="fraco">${continuar}</span>`}
     </section>
     <section class="cartao" style="flex:3 1 480px;min-width:0;display:flex;flex-direction:column;gap:16px">
@@ -384,7 +506,39 @@ function vistaMarcar() {
     </section></div>`;
   $('#p1').onchange = (e) => P.p1 = e.target.value.trim() || 'Jogador 1';
   $('#p2').onchange = (e) => P.p2 = e.target.value.trim() || 'Jogador 2';
-  $('#abrir-marcador').onclick = () => abrirMarcador();
+  document.querySelectorAll('[data-formato]').forEach((b) => b.onclick = async () => {
+    const id = b.dataset.formato;
+    const item = FORMATOS_PLACAR.find((x) => x[0] === id);
+    if (id === 'custom') { P.formatoCustom = true; vistaMarcar(); return; }
+    P.formatoCustom = false;
+    await salvarRegras(item[2]);
+  });
+  const lerCustom = () => ({
+    games_set: +($('#r-gset')?.value || reg.games_set),
+    tb_em: +($('#r-tbem')?.value || reg.tb_em),
+    tb_pts: +($('#r-tbpts')?.value || reg.tb_pts),
+    super_tb: !!$('#r-stb')?.checked,
+    super_tb_pts: +($('#r-stbpts')?.value || reg.super_tb_pts),
+  });
+  ['#r-gset', '#r-tbem', '#r-tbpts', '#r-stb', '#r-stbpts'].forEach((sel) => {
+    const el = $(sel); if (el) el.onchange = () => { P.formatoCustom = true; salvarRegras(lerCustom()); };
+  });
+  document.querySelectorAll('[data-saque]').forEach((b) => b.onclick = async () => {
+    P.config = { ...P.config, ...(await api().salvar_config_video(P.atual, { saque_inicio: +b.dataset.saque || null, primeiro_saque: null })) };
+    vistaMarcar();
+  });
+  const iniMudou = async () => {
+    const r = await api().placar_inicial(P.atual, +$('#ini-g1').value || 0, +$('#ini-g2').value || 0);
+    if (r && r.erro) return alert(r.erro);
+    P.config = { ...P.config, placar_inicial: r.placar_inicial };
+    if (r.match) P.match = r.match;
+    desenharTudo();
+  };
+  $('#ini-g1').onchange = iniMudou; $('#ini-g2').onchange = iniMudou;
+  document.querySelectorAll('[data-pulo]').forEach((b) => b.onclick = async () => { await definirPulo(+b.dataset.pulo); vistaMarcar(); });
+  $('#m-pulo-cfg').onchange = async (e) => { await definirPulo(+e.target.value); vistaMarcar(); };
+  $('#abrir-marcador').onclick = () => abrirMarcador(!!(P.preparo && P.preparo.erro));
+  if ($('#tentar-preparo')) $('#tentar-preparo').onclick = () => abrirMarcador(true);
   document.querySelectorAll('[data-at]').forEach((b) => b.onclick = () => capturarTecla(b.dataset.at));
   $('#at-padrao').onclick = async () => {
     if (!confirm('Voltar todos os atalhos para o padrão?')) return;
@@ -475,12 +629,12 @@ const SPEEDS = [0.25, 0.5, 1, 2, 4];
 const M = { aberto: false, estado: null, dur: 0, fps: 30, vel: 2, tagModo: 0, ultMsgT: 0, assinatura: '', arrastando: null };
 const video = () => $('#m-video');
 
-async function abrirMarcador() {
+async function abrirMarcador(tentarDeNovo = false) {
   if (!P.atual) return;
-  const prep = await api().marcador_preparar(P.atual);
+  const prep = await api().marcador_preparar(P.atual, tentarDeNovo);
   if (!prep.pronto) {
     P.preparo = prep; P.vista = 'marcar'; desenharVista();
-    setTimeout(abrirMarcador, 1500);
+    if (!prep.erro) setTimeout(abrirMarcador, 1500);   // com erro, espera o "Tentar de novo"
     return;
   }
   P.preparo = null;
@@ -496,8 +650,9 @@ async function abrirMarcador() {
   v.src = r.url;
   v.playbackRate = 1;
   v.addEventListener('loadedmetadata', () => { v.currentTime = r.pos; $('#m-carregando').classList.add('oculto'); }, { once: true });
-  M.assinatura = '';
+  M.assinatura = ''; M.listaSig = '';
   $('#m-k-sair').textContent = K('sair'); $('#m-k-ir').textContent = K('ir'); $('#m-k-t').textContent = `${K('t')} + número`;
+  desenharPulo();
   desenharVel();
   ladoMarcador();
   M.posTimer = setInterval(() => api().marcador_pos(v.currentTime), 3000);
@@ -558,6 +713,21 @@ function desenharVel() {
 }
 function mudarVel(i) { M.vel = Math.max(0, Math.min(SPEEDS.length - 1, i)); video().playbackRate = SPEEDS[M.vel]; desenharVel(); }
 
+async function definirPulo(seg) {
+  const val = Math.round(Math.max(0.1, Math.min(60, +seg || 5)) * 100) / 100;
+  P.pulo = val;
+  await api().salvar_pulo(val);
+  if (M.aberto) { desenharPulo(); M.assinatura = ''; }
+}
+function desenharPulo() {
+  const opcoes = PULOS_PADRAO.includes(P.pulo) ? PULOS_PADRAO : [...PULOS_PADRAO, P.pulo].sort((a, b) => a - b);
+  $('#m-pulo').innerHTML = opcoes.map((s) => `<button class="${s === P.pulo ? 'on' : ''}" data-p="${s}">${String(s).replace('.', ',')}s</button>`).join('');
+  $('#m-pulo').querySelectorAll('button').forEach((b) => b.onclick = () => definirPulo(+b.dataset.p));
+  const v = $('[data-acao="voltar"]'), a = $('[data-acao="avancar"]');
+  if (v) v.title = `Voltar ${fmtPulo(P.pulo)} (${K('voltar')}) · Shift = ajuste fino`;
+  if (a) a.title = `Avançar ${fmtPulo(P.pulo)} (${K('avancar')}) · Shift = ajuste fino`;
+}
+
 function pular(seg) { const v = video(); v.pause(); v.currentTime = Math.max(0, Math.min(M.dur, v.currentTime + seg)); }
 function alternarPlay() { const v = video(); if (v.paused) v.play(); else v.pause(); }
 
@@ -581,16 +751,16 @@ async function alternarTag(i) {
   M.assinatura = '';
 }
 
-/** Lance que recebe as tags (mesma regra do Python: pendente, sob o cursor ou o último). */
+/** Lance que recebe as tags (mesma regra do Python): o pendente, o que está sob o cursor
+ *  ou o que acabou de fechar (até 5 s antes). Fora disso, nenhum: as tags não ficam "grudadas" no vídeo. */
 function lanceAlvo(t) {
   const e = M.estado;
   if (e.blooper_pendente) return { b: e.blooper_pendente, nome: 'deste lance' };
   const bl = e.bloopers || [];
   const dentro = bl.find((b) => b.start - 1 <= t && t <= b.end + 1);
   if (dentro) return { b: dentro, nome: `do lance em ${fmtMin(dentro.start)}` };
-  if (!bl.length) return null;
-  const ult = bl.reduce((a, b) => (b.start > a.start ? b : a));
-  return { b: ult, nome: `do último lance (${fmtMin(ult.start)})` };
+  const recente = bl.filter((b) => b.end <= t && t - b.end <= 5).sort((a, b) => b.end - a.end)[0];
+  return recente ? { b: recente, nome: `do lance que acabou (${fmtMin(recente.start)})` } : null;
 }
 
 /** Revisando = parado antes do fim do último ponto, sem ponto aberto (mesma regra do match_marker). */
@@ -608,7 +778,7 @@ function placarNoMomento(t) {
 function teclasAgora(t) {
   const e = M.estado;
   const tocar = [K('play'), video().paused ? 'Tocar' : 'Pausar', 'play'];
-  const pulos = [`${K('voltar')} ${K('avancar')}`, 'Voltar / avançar 5 s', null];
+  const pulos = [`${K('voltar')} ${K('avancar')}`, `Voltar / avançar ${fmtPulo(P.pulo)}`, null];
   const nf = e.n_faltas;
   if (e.blooper_inicio !== null && e.fase === 'livre') return [[K('b'), 'Fechar o lance aqui', 'b'], tocar, pulos, [K('z'), 'Cancelar o lance', 'z']];
   switch (e.fase) {
@@ -621,7 +791,7 @@ function teclasAgora(t) {
         ['1', `Lance do ${P.p1}`, '1'], ['2', `Lance do ${P.p2}`, '2'], ['0', 'Ninguém em especial', '0'],
         ['Esc', P.tags.length ? 'Voltar às tags' : 'Cancelar o lance', 'esc']];
     }
-    case 'placar': return [['← →', 'Escolher o campo', null], ['↑ ↓', 'Mudar o valor', null], ['Enter', 'Confirmar', 'enter'], ['Esc', 'Cancelar', 'esc']]
+    case 'placar': return [['← →', 'Escolher o campo', null], ['↑ ↓', 'Mudar o valor', null], ['T', 'Normal / TB / Super TB', 'tb'], ['Enter', 'Confirmar', 'enter'], ['Esc', 'Cancelar', 'esc']]
       .concat(e.editor.pode_remover ? [[K('x'), 'Remover a correção', 'x']] : []);
     case 'ponto': return [[K('s'), 'Fechar o ponto', 's'], [K('f'), nf ? 'Dupla falta' : 'Falta no saque', 'f'], [K('l'), 'Let', 'l'],
       [K('h'), e.destaque ? 'Tirar destaque' : 'Destaque', 'h'], tocar, [K('b'), 'Lance (início)', 'b'], ['Esc', 'Cancelar o ponto', 'esc']];
@@ -635,9 +805,12 @@ function teclasAgora(t) {
         [`${K('x')} ${K('x')}`, 'Apagar este lance', 'x'], tocar, pulos, [K('e'), 'Voltar a marcar', 'e']];
       if (revisandoEm(t)) return [[K('e'), 'Voltar a marcar', 'e'], [K('['), 'Início do ponto aqui', '['], [K(']'), 'Fim do ponto aqui', ']'],
         ['1 2', 'Trocar o vencedor', null], [`${K('f')} ${K('l')}`, 'Falta / let esquecido', null], [K('h'), 'Destaque', 'h'], [K('b'), 'Lance (início)', 'b'],
-        [K('c'), 'Corrigir placar', 'c'], [`${K('x')} ${K('x')}`, 'Apagar o ponto', 'x'], [`${K('n')} ${K('p')}`, 'Próximo / anterior', null], [K('ir'), 'Ir para ponto / tempo', 'ir']];
+        [K('c'), 'Corrigir placar', 'c'], [`${K('x')} ${K('x')}`, 'Apagar o ponto', 'x'], [`${K('n')} ${K('p')}`, 'Próximo / anterior', null],
+        [K('fim_prox'), 'Último golpe (próx)', 'fim_prox'], [K('fim_ant'), 'Último golpe (ant)', 'fim_ant'], [K('ir'), 'Ir para ponto / tempo', 'ir']];
       return [[K('s'), 'Começar ponto', 's'], tocar, [K('b'), 'Lance (início)', 'b'], [K('h'), 'Destaque no último ponto', 'h'],
-        pulos, [`${K('n')} ${K('p')}`, 'Próximo / anterior lance', null], [K('ir'), 'Ir para ponto / tempo', 'ir'], [K('c'), 'Corrigir placar', 'c'],
+        pulos, [`${K('n')} ${K('p')}`, 'Próximo / anterior lance', null],
+        ...(e.segments.length ? [[K('fim_prox'), 'Último golpe (próx)', 'fim_prox'], [K('fim_ant'), 'Último golpe (ant)', 'fim_ant']] : []),
+        [K('ir'), 'Ir para ponto / tempo', 'ir'], [K('c'), 'Corrigir placar', 'c'],
         ...(e.game_start === null ? [[K('g'), 'Início do jogo', 'g']] : []), [K('z'), 'Desfazer', 'z']];
   }
 }
@@ -696,6 +869,7 @@ function irPara(txt) {
 function ladoMarcador() {
   if (document.activeElement && document.activeElement.id === 'm-nova-tag') return;   // não apaga o que está sendo digitado
   const e = M.estado, t = video().currentTime;
+  listaIr(t);
   const alvo = lanceAlvo(t);
   const teclas = teclasAgora(t);
   const sig = JSON.stringify([e.fase, revisandoEm(t), e.destaque, e.n_faltas, e.editor, e.blooper_inicio, e.segments.length,
@@ -736,11 +910,13 @@ function ladoMarcador() {
     <button class="v2" data-k="2"><kbd style="background:var(--p2)">2</kbd>${esc(P.p2)}</button><button class="v0" data-k="0">0 · ninguém em especial</button></div>`;
   if (e.fase === 'placar' && e.editor) {
     const c = e.editor.campos, s = e.editor.sel;
+    const tbTxt = e.editor.tb_modo === 'super' ? 'Super TB (10)' : e.editor.tb_modo === 'tb' ? 'Tiebreak' : 'Game normal';
     corpo = `<div class="editor"><span></span><span class="fraco" style="font-size:12px;text-align:center">GAMES</span><span class="fraco" style="font-size:12px;text-align:center">PONTOS</span>
       <b>${esc(P.p1)}</b><span class="cel ${s === 0 ? 'sel' : ''}">${c[0]}</span><span class="cel ${s === 2 ? 'sel' : ''}">${c[2]}</span>
       <b>${esc(P.p2)}</b><span class="cel ${s === 1 ? 'sel' : ''}">${c[1]}</span><span class="cel ${s === 3 ? 'sel' : ''}">${c[3]}</span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="bt icone" data-k="left" aria-label="Campo anterior">←</button><button class="bt icone" data-k="right" aria-label="Próximo campo">→</button>
       <button class="bt icone" data-k="down" aria-label="Diminuir">−</button><button class="bt icone" data-k="up" aria-label="Aumentar">+</button>
+      <button class="bt" data-k="tb" title="Alternar entre game normal, tiebreak e super tiebreak (tecla T)">${tbTxt}</button>
       <button class="bt primario" data-k="enter" style="flex:1">Confirmar</button></div>`;
   }
   const extras = [];
@@ -754,22 +930,60 @@ function ladoMarcador() {
   const caixa = $('#m-tags-caixa');
   caixa.classList.toggle('tagmodo', M.tagModo > Date.now());
   caixa.classList.toggle('oculto', e.fase === 'lance_tags');   // as tags já estão no cartão Agora
-  $('#m-tags-titulo').textContent = alvo ? `Tags ${alvo.nome}` : 'Tags dos lances';
+  $('#m-tags-titulo').textContent = alvo ? `Tags ${alvo.nome}` : 'Tags (fora de lance)';
   const marcadas = alvo ? alvo.b.tags || [] : [];
-  $('#m-tags').innerHTML = (!alvo ? '<span class="fraco" style="width:100%">Marque um lance com B (início e fim do golpe) para colocar tags.</span>'
+  $('#m-tags').innerHTML = (!alvo ? `<span class="fraco" style="width:100%">${(e.bloopers || []).length ? 'O vídeo não está num lance agora. As tags aparecem quando você passa por um lance (faixa rosa na linha do tempo) ou marca um com B.' : 'Marque um lance com B (início e fim do golpe) para colocar tags.'}</span>`
     : P.tags.map((t, i) => `<button class="chip ${marcadas.includes(t) ? 'on' : ''}" data-tagi="${i}"><span class="n">${i < 9 ? i + 1 : ''}</span>${esc(t)}</button>`).join(''))
     + botaoNovaTag(false);
 
   $('#m-cursor').innerHTML = cursorTexto(t);
-  const ult = e.segments.slice(-5).reverse();
-  $('#m-ultimos').innerHTML = ult.map((s) => `<button data-ir="${inicioPonto(s) - 1}"><span class="mono fraco">#${s.index}</span>
-    <span style="display:flex;flex-direction:column;gap:3px;min-width:0"><span style="display:flex;align-items:center;gap:8px"><span class="ponto-cor" style="background:${s.winner === 1 ? 'var(--p1)' : 'var(--p2)'}"></span>${esc(s.winner === 1 ? P.p1 : P.p2)} · ${esc(s.score_before.point_str)} → ${esc(s.score_after.point_str)}</span>
-    ${s.destaque || s.dupla_falta ? `<span class="fraco" style="font-size:12px">${[s.destaque && 'destaque', s.dupla_falta && 'dupla falta'].filter(Boolean).join(' · ')}</span>` : ''}</span>
-    <span class="mono fraco">${(s.end - s.start).toFixed(1)}s</span></button>`).join('') || '<div class="fraco" style="padding:12px 14px">Nenhum ponto ainda.</div>';
-
   document.querySelectorAll('#marcador [data-k]').forEach((b) => b.onclick = () => enviar(b.dataset.k));
   document.querySelectorAll('#marcador [data-tagi]').forEach((b) => b.onclick = () => alternarTag(+b.dataset.tagi));
-  document.querySelectorAll('#m-ultimos [data-ir]').forEach((b) => b.onclick = () => { const v = video(); v.pause(); v.currentTime = Math.max(0, +b.dataset.ir); });
+}
+
+/* ── lista de pontos / lances para pular no vídeo ─────────────────── */
+function listaIr(t) {
+  const e = M.estado, aba = M.listaAba || 'pontos', bl = e.bloopers || [];
+  const sig = JSON.stringify([aba, e.segments.map((s) => [s.index, s.start, s.end, s.winner, s.destaque, s.score_after && s.score_after.point_str]),
+    bl.map((b) => [b.start, b.end, b.jogador, b.tags]), P.p1, P.p2]);
+  const caixa = $('#m-lista');
+  if (sig !== M.listaSig) {
+    M.listaSig = sig; M.listaAtual = null;
+    $('#m-lista-abas').innerHTML = [['pontos', `Pontos (${e.segments.length})`], ['lances', `Lances (${bl.length})`]]
+      .map(([k, n]) => `<button class="${k === aba ? 'on' : ''}" data-aba="${k}" role="tab" aria-selected="${k === aba}">${n}</button>`).join('');
+    $('#m-lista-abas').querySelectorAll('[data-aba]').forEach((b) => b.onclick = () => { M.listaAba = b.dataset.aba; M.listaSig = ''; listaIr(video().currentTime); });
+    const nome = (w) => w === 1 ? P.p1 : w === 2 ? P.p2 : 'sem jogador';
+    const cor = (w) => w === 1 ? 'var(--p1)' : w === 2 ? 'var(--p2)' : 'var(--fraco)';
+    let html;
+    if (aba === 'pontos') {
+      html = e.segments.map((s) => `<button data-ir="${inicioPonto(s) - 1}" data-a="${inicioPonto(s)}" data-b="${s.end}" title="Ir para o ponto ${s.index}">
+        <span class="mono fraco">#${s.index}</span>
+        <span style="display:flex;flex-direction:column;gap:3px;min-width:0"><span style="display:flex;align-items:center;gap:8px"><span class="ponto-cor" style="background:${cor(s.winner)}"></span>${esc(nome(s.winner))} · ${esc(s.score_before.point_str)} → ${esc(s.score_after.point_str)}</span>
+        <span class="fraco" style="font-size:12px">${['games ' + esc(s.score_before.game_str), s.destaque && '★ destaque', s.dupla_falta && 'dupla falta'].filter(Boolean).join(' · ')}</span></span>
+        <span class="mono fraco">${fmtMin(inicioPonto(s))}</span></button>`).join('')
+        || '<div class="fraco" style="padding:12px 14px">Nenhum ponto marcado ainda.</div>';
+    } else {
+      html = bl.map((b, i) => `<button data-ir="${b.start - 1}" data-a="${b.start}" data-b="${b.end}" title="Ir para o lance ${i + 1}">
+        <span class="mono fraco">L${i + 1}</span>
+        <span style="display:flex;flex-direction:column;gap:4px;min-width:0"><span style="display:flex;align-items:center;gap:8px"><span class="ponto-cor" style="background:${cor(b.jogador)}"></span>lance de ${esc(nome(b.jogador))}</span>
+        ${(b.tags || []).length ? `<span>${b.tags.map((x) => `<span class="etq">${esc(x)}</span>`).join(' ')}</span>` : '<span class="fraco" style="font-size:12px">sem tags</span>'}</span>
+        <span class="mono fraco">${fmtMin(b.start)}</span></button>`).join('')
+        || '<div class="fraco" style="padding:12px 14px">Nenhum lance ainda. Marque com B no início e no fim do golpe.</div>';
+    }
+    caixa.innerHTML = html;
+    caixa.querySelectorAll('[data-ir]').forEach((b) => b.onclick = () => { const v = video(); v.pause(); v.currentTime = Math.max(0, +b.dataset.ir); });
+  }
+  // destaca o item onde o vídeo está e mantém ele visível na lista
+  const itens = [...caixa.querySelectorAll('[data-ir]')];
+  let atual = itens.findIndex((b) => +b.dataset.a - 1 <= t && t <= +b.dataset.b + 1);
+  if (atual < 0) atual = -1;
+  if (atual === M.listaAtual) return;
+  M.listaAtual = atual;
+  itens.forEach((b, i) => b.classList.toggle('atual', i === atual));
+  if (atual >= 0 && !caixa.matches(':hover')) {
+    const it = itens[atual], topo = it.offsetTop;
+    if (topo < caixa.scrollTop || topo + it.offsetHeight > caixa.scrollTop + caixa.clientHeight) caixa.scrollTop = topo - caixa.clientHeight / 3;
+  }
 }
 
 function cursorTexto(t) {
@@ -914,7 +1128,7 @@ function teclado(ev) {
   if (e.fase === 'lance_tags' && normTecla(k) === (P.atalhos || PADRAO_ATALHOS).nova) { ev.preventDefault(); abrirNovaTag(); return; }
   if (M.tagModo > Date.now() && /^[1-9]$/.test(k)) { ev.preventDefault(); alternarTag(+k - 1); M.tagModo = Date.now() + 3000; return; }
   if (editor) {
-    const mapa = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', '+': '+', '=': '+', '-': '-', _: '-', Enter: 'enter', Escape: 'esc' };
+    const mapa = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', '+': '+', '=': '+', '-': '-', _: '-', t: 'tb', T: 'tb', Enter: 'enter', Escape: 'esc' };
     if (mapa[k]) comando(mapa[k]);
     else if (acaoDaTecla(k) === 'x') comando('x');
     return;
@@ -927,8 +1141,8 @@ function teclado(ev) {
   ev.preventDefault();
   switch (acao) {
     case 'play': if (!ev.repeat) alternarPlay(); return;
-    case 'voltar': pular(-5); return;
-    case 'avancar': pular(5); return;
+    case 'voltar': pular(-(ev.shiftKey ? (P.pulo <= 1 ? 0.5 : 1) : P.pulo)); return;
+    case 'avancar': pular(ev.shiftKey ? (P.pulo <= 1 ? 0.5 : 1) : P.pulo); return;
     case 'quadro-': pular(-1 / M.fps); return;
     case 'quadro+': pular(1 / M.fps); return;
     case 'vel-': mudarVel(M.vel - 1); return;
@@ -949,7 +1163,7 @@ function comecar() {
     else if (ev.key === 'Escape') { ev.target.value = ''; ev.target.blur(); }
   };
   $('#m-play').onclick = alternarPlay;
-  document.querySelectorAll('[data-acao]').forEach((b) => b.onclick = () => pular(b.dataset.acao === 'voltar' ? -5 : 5));
+  document.querySelectorAll('[data-acao]').forEach((b) => b.onclick = () => pular(b.dataset.acao === 'voltar' ? -P.pulo : P.pulo));
   $('#m-video').addEventListener('click', alternarPlay);
   document.addEventListener('keydown', teclado);
   ligarLinhaTempo();

@@ -26,8 +26,33 @@ import webview
 
 RAIZ = Path(__file__).resolve().parent.parent
 WEB = Path(__file__).resolve().parent / "web"
-PY_VENV = RAIZ / ".venv" / "Scripts" / "python.exe"
-IA_DIR = Path(r"C:\Users\leoch\outros\tennis-pontos")
+# Instalado (pasta do instalador): python/ com o Python embutido, ia/ com a IA de pontos e ffmpeg/.
+# No desenvolvimento: .venv do projeto e a IA em ia-pontos/.
+INSTALADO = (RAIZ / "python" / "python.exe").exists()
+PY_VENV = RAIZ / "python" / "python.exe" if INSTALADO else RAIZ / ".venv" / "Scripts" / "python.exe"
+IA_DIR = RAIZ / "ia" if (RAIZ / "ia").exists() else RAIZ / "ia-pontos"
+if INSTALADO:   # o Python embutido não pode pegar bibliotecas de outro Python que a pessoa tenha no PC
+    for var in ("PYTHONPATH", "PYTHONHOME"):
+        os.environ.pop(var, None)
+    os.environ["PYTHONNOUSERSITE"] = "1"
+if (RAIZ / "ffmpeg" / "ffmpeg.exe").exists():   # o ffmpeg que vem junto vale para o app e para tudo que ele chama
+    os.environ["PATH"] = str(RAIZ / "ffmpeg") + os.pathsep + os.environ.get("PATH", "")
+
+
+def python_ia():
+    """Python que roda a IA de pontos: o embutido quando instalado; no desenvolvimento, o python do sistema."""
+    return str(PY_VENV) if INSTALADO else (shutil.which("python") or sys.executable)
+
+
+def tem_nvidia():
+    return shutil.which("nvidia-smi") is not None
+
+
+def tem_extra_vertical():
+    """O vídeo vertical precisa do PyTorch + ultralytics (pacote extra, baixado sob demanda)."""
+    r = subprocess.run([str(PY_VENV), "-c", "import torch, ultralytics"], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    return r.returncode == 0
 CONFIG = RAIZ / "painel_config.json"   # o mesmo do painel antigo
 SEM_JANELA = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 QUALIDADES = {"original": 16.0, "alta": 9.0, "media": 3.3, "leve": 1.9}   # Mbps aproximado
@@ -41,12 +66,38 @@ def pasta_videos():
         escolhida = json.loads(CONFIG.read_text(encoding="utf-8")).get("_pasta_videos")
     except (OSError, json.JSONDecodeError):
         escolhida = None
-    return Path(escolhida) if escolhida else RAIZ / "videos"
+    if escolhida:
+        return Path(escolhida)
+    return Path.home() / "Videos" if INSTALADO else RAIZ / "videos"
 
 
 def caminho_proxy(video):
     """Cópia H.264 para o marcador: fica em _marcador ao lado do vídeo (vai junto se a pasta mudar)."""
     return Path(video).parent / "_marcador" / (Path(video).stem + "_proxy.mp4")
+
+
+def pasta_gerados(video):
+    """Onde ficam os vídeos gerados de um jogo: <pasta dos vídeos>/Gerados/<nome do jogo>."""
+    return Path(video).parent / "Gerados" / Path(video).stem
+
+
+def grupo_gerado(modo, tags):
+    """Subpasta dentro de Gerados/<jogo>: o nome das tags, 'lances', 'melhores' ou 'pontos'."""
+    if modo == "falhas":
+        nomes = [re.sub(r'[<>:"/\|?*]+', "", t).strip() for t in tags or []]
+        return ", ".join(n for n in nomes if n) or "lances"
+    return "melhores" if modo == "destaques" else "pontos"
+
+
+def games_jogados(placar):
+    return sum(sum(s) for s in placar.get("sets", [])) + sum(placar.get("games", [0, 0]))
+
+
+def placar_de_games(g1, g2, regras=None):
+    """Snapshot do placar com esses games no 0-0 do game (para o começo do vídeo)."""
+    ed = editor_de_placar({"sets": [], "games": [0, 0], "pt_raw": [0, 0]}, "proximo", regras)
+    ed["games"] = [int(g1), int(g2)]
+    return snapshot_do_editor(ed)
 
 
 def jogos_da_pasta(pasta):
@@ -58,8 +109,10 @@ def jogos_da_pasta(pasta):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(RAIZ / "scripts"))
+import filtros_cor  # noqa: E402
 from sessao import Sessao, caminho_sugestoes  # noqa: E402
-from match_marker import pegar_trava, soltar_trava  # noqa: E402
+from match_marker import (TennisScore, editor_de_placar, normalizar_regras, pegar_trava, recalcular,  # noqa: E402
+                          snapshot_do_editor, soltar_trava)
 
 VIDEO_SERVIDO = {}   # token -> caminho do arquivo que o player pode pedir
 API_HTTP = None      # modo --navegador: a Api atende por /api/<método> (para testar no navegador)
@@ -156,6 +209,7 @@ def sondar(video):
 class Api:
     def __init__(self):
         self._janela = None
+        self._extra_vertical = None
         self._sessao = None
         self._tarefa = None     # {'proc', 'linhas', 'lidas', 'progresso', 'fim', 'ok', 'saida', 'titulo'}
         self._proxy = None      # {'proc', 'video', 'pct', 'fim', 'ok'}
@@ -178,7 +232,10 @@ class Api:
     def inicio(self):
         cfg = self._cfg()
         pasta = pasta_videos()
-        base = {"tags": cfg.get("_tags", []), "atalhos": cfg.get("_atalhos", {}), "pasta": str(pasta)}
+        base = {"tags": cfg.get("_tags", []), "atalhos": cfg.get("_atalhos", {}),
+                "ultimo_golpe_s": float(cfg.get("_ultimo_golpe_s", 4.0)),
+                "pulo_s": float(cfg.get("_pulo_s", 5.0)), "pasta": str(pasta),
+                "filtros": filtros_cor.lista(), "filtro": cfg.get("_filtro_cor", "natural")}
         if not pasta.is_dir():
             return dict(base, videos=[], atual=None, sem_pasta=True)
         videos = [str(p) for p in jogos_da_pasta(pasta)]
@@ -204,7 +261,61 @@ class Api:
                 match = json.loads(js.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as e:
                 return {"erro": f"Erro lendo {js.name}: {e}"}
-        return {"match": match, "config": cfg.get(Path(video).name, {})}
+        conf = dict(cfg.get(Path(video).name, {}))
+        if conf.get("saque_inicio") not in (1, 2) and conf.get("primeiro_saque") in (1, 2):
+            conf["saque_inicio"] = self._primeiro_saque(video, {"saque_inicio": conf["primeiro_saque"]})   # mesma conta, ao contrário
+        return {"match": match, "config": conf}
+
+    def _placar_inicio_video(self, video):
+        """Placar antes do 1º ponto marcado (ou o que vai valer para ele)."""
+        try:
+            segs = json.loads(self._json_de(video).read_text(encoding="utf-8")).get("segments") or []
+        except (OSError, json.JSONDecodeError):
+            segs = []
+        if segs:
+            return min(segs, key=lambda x: x["start"]).get("score_before", {})
+        g = self._cfg().get(Path(video).name, {}).get("placar_inicial") or [0, 0]
+        return {"sets": [], "games": list(g)}
+
+    def _primeiro_saque(self, video, conf=None):
+        """Quem sacou o 1º game da partida (o que o placar usa), a partir de quem saca no começo do vídeo."""
+        conf = conf if conf is not None else self._cfg().get(Path(video).name, {})
+        ini = conf.get("saque_inicio")
+        if ini not in (1, 2):
+            return conf.get("primeiro_saque") if conf.get("primeiro_saque") in (1, 2) else None
+        return ini if games_jogados(self._placar_inicio_video(video)) % 2 == 0 else 3 - ini
+
+    def placar_inicial(self, video, g1, g2):
+        """Games que já estavam jogados quando começou a filmar. Vale para o 1º ponto e recalcula os seguintes."""
+        g1, g2 = max(0, int(g1 or 0)), max(0, int(g2 or 0))
+        nome = Path(video).name
+        self.salvar_config_video(video, {"placar_inicial": [g1, g2]})
+        regras = self._cfg().get(nome, {}).get("regras")
+        js = self._json_de(video)
+        match = None
+        if js.exists():
+            try:
+                match = json.loads(js.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as e:
+                return {"erro": f"Erro lendo {js.name}: {e}"}
+            if match.get("segments"):
+                st_tmp = {"segments": match["segments"]}
+                primeiro = min(st_tmp["segments"], key=lambda x: x["start"])
+                if g1 or g2:
+                    primeiro["ajuste_placar"] = placar_de_games(g1, g2, regras or match.get("regras"))
+                else:
+                    primeiro.pop("ajuste_placar", None)
+                recalcular(st_tmp, TennisScore(regras or match.get("regras")))
+                # correções feitas antes com C que agora batem com a conta ficaram sobrando: saem
+                sobrando = [sg for sg in st_tmp["segments"][1:] if sg.get("ajuste_placar") and sg.get("placar_calculado")
+                            == f"{sg['ajuste_placar']['point_str']} (games {sg['ajuste_placar']['game_str']})"]
+                for sg in sobrando:
+                    sg.pop("ajuste_placar")
+                if sobrando:
+                    recalcular(st_tmp, TennisScore(regras or match.get("regras")))
+                match["segments"] = st_tmp["segments"]
+                js.write_text(json.dumps(match, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"match": match, "placar_inicial": [g1, g2]}
 
     def escolher_video(self):
         r = self._janela.create_file_dialog(webview.OPEN_DIALOG, directory=str(pasta_videos()),
@@ -215,6 +326,18 @@ class Api:
         alvo = Path(video).parent if video else pasta_videos()
         if not alvo.is_dir():
             return {"erro": f"A pasta {alvo} não existe mais. Use 'Trocar pasta…' para dizer onde estão os vídeos."}
+        os.startfile(str(alvo))
+        return {"ok": True}
+
+    def abrir_gerados(self, video):
+        """Abre Gerados/<jogo> (ou Gerados, se esse jogo ainda não tem nada gerado)."""
+        if not video:
+            return {"erro": "Escolha um jogo."}
+        alvo = pasta_gerados(video)
+        if not alvo.is_dir():
+            alvo = alvo.parent
+            if not alvo.is_dir():
+                return {"erro": "Nenhum vídeo gerado ainda. Eles vão ficar em Gerados, dentro da pasta dos vídeos."}
         os.startfile(str(alvo))
         return {"ok": True}
 
@@ -240,6 +363,72 @@ class Api:
         self._gravar_cfg(cfg)
         return cfg["_atalhos"]
 
+    def salvar_ultimo_golpe(self, seg):
+        """Janela em segundos do último golpe (usada no marcador e na geração)."""
+        val = max(1.0, min(20.0, float(seg or 4.0)))
+        cfg = self._cfg()
+        cfg["_ultimo_golpe_s"] = val
+        self._gravar_cfg(cfg)
+        if self._sessao:
+            self._sessao.ultimo_golpe_s = val
+        return val
+
+    def salvar_filtro(self, nome):
+        """Filtro de cor escolhido na tela Gerar (fica para os próximos vídeos)."""
+        cfg = self._cfg()
+        cfg["_filtro_cor"] = nome if nome in filtros_cor.FILTROS else "natural"
+        self._gravar_cfg(cfg)
+        return cfg["_filtro_cor"]
+
+    def previa_filtros(self, video):
+        """Um quadro do jogo com cada filtro aplicado (JPEG em base64), para escolher na tela Gerar."""
+        import base64
+        import cv2
+        import numpy as np
+        v = Path(video)
+        if not v.exists():
+            return {"erro": "vídeo não encontrado"}
+        t = None
+        try:   # o meio de um ponto marcado, perto do começo do jogo (luz parecida com a do vídeo)
+            segs = json.loads(self._json_de(v).read_text(encoding="utf-8")).get("segments", [])
+            if segs:
+                s = segs[min(len(segs) - 1, len(segs) // 4)]
+                t = (s["start"] + s["end"]) / 2
+        except (OSError, json.JSONDecodeError, KeyError):
+            pass
+        if t is None:
+            t = max(0.0, sondar(v)[1] * 0.25)
+        r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.2f}", "-i", str(v), "-frames:v", "1",
+                            "-vf", "scale=360:-2,format=bgr24", "-f", "image2pipe", "-vcodec", "png", "-"],
+                           capture_output=True, creationflags=SEM_JANELA, timeout=60)
+        img = cv2.imdecode(np.frombuffer(r.stdout, np.uint8), cv2.IMREAD_COLOR) if r.stdout else None
+        if img is None:
+            return {"erro": "não consegui tirar um quadro do vídeo"}
+        cfg = self._cfg().get(v.name, {})
+        graus = float(cfg.get("girar") or 0)
+        if cfg.get("giros"):
+            graus = float(cfg["giros"][0][1])
+        if abs(graus) > 0.01:   # mesmo giro do vídeo final
+            import math
+            h, w = img.shape[:2]
+            a = math.radians(abs(graus))
+            zoom = max((w * math.cos(a) + h * math.sin(a)) / w, (w * math.sin(a) + h * math.cos(a)) / h)
+            img = cv2.warpAffine(img, cv2.getRotationMatrix2D((w / 2, h / 2), graus, zoom), (w, h),
+                                 borderMode=cv2.BORDER_REFLECT)
+        imgs = {}
+        for f in filtros_cor.FILTROS:
+            ok, jpg = cv2.imencode(".jpg", filtros_cor.Filtro(f).aplicar(img.copy()), [cv2.IMWRITE_JPEG_QUALITY, 82])
+            imgs[f] = "data:image/jpeg;base64," + base64.b64encode(jpg.tobytes()).decode()
+        return {"imagens": imgs}
+
+    def salvar_pulo(self, seg):
+        """Passo em segundos ao avançar/voltar no marcador."""
+        val = round(max(0.1, min(60.0, float(seg or 5.0))), 2)
+        cfg = self._cfg()
+        cfg["_pulo_s"] = val
+        self._gravar_cfg(cfg)
+        return val
+
     def salvar_tags(self, tags):
         cfg = self._cfg()
         cfg["_tags"] = [t for t in tags if t.strip()]
@@ -253,8 +442,29 @@ class Api:
         self._gravar_cfg(cfg)
         return cfg[nome]
 
+    def salvar_regras(self, video, regras):
+        """Salva o formato do placar do jogo e recalcula o _match.json se já houver pontos."""
+        r = normalizar_regras(regras)
+        if video:
+            self.salvar_config_video(video, {"regras": r})
+        match = None
+        js = self._json_de(video) if video else None
+        if js and js.exists():
+            try:
+                match = json.loads(js.read_text(encoding="utf-8"))
+                match["regras"] = r
+                if match.get("segments"):
+                    st_tmp = {"segments": match["segments"]}
+                    ts = TennisScore(r)
+                    recalcular(st_tmp, ts)
+                    match["segments"] = st_tmp["segments"]
+                js.write_text(json.dumps(match, indent=2, ensure_ascii=False), encoding="utf-8")
+            except (OSError, json.JSONDecodeError) as e:
+                return {"erro": f"Erro atualizando {js.name}: {e}"}
+        return {"regras": r, "match": match}
+
     # marcador
-    def marcador_preparar(self, video):
+    def marcador_preparar(self, video, tentar_de_novo=False):
         """Diz qual arquivo o player vai tocar; se o vídeo for HEVC, gera a cópia H.264."""
         codec, dur, fps = sondar(video)
         if codec in ("h264", "avc1"):
@@ -262,34 +472,63 @@ class Api:
         proxy = caminho_proxy(video)
         if proxy.exists():
             return {"pronto": True, "arquivo": str(proxy), "duracao": dur, "fps": fps}
-        if not (self._proxy and self._proxy["video"] == video and not self._proxy["fim"]):
+        p = self._proxy if self._proxy and self._proxy["video"] == video else None
+        if p and p["fim"] and not p["ok"] and not tentar_de_novo:
+            return {"pronto": False, "erro": p["erro"], "codec": codec}   # falhou: não fica recomeçando em 0%
+        if not p or (p["fim"] and not p["ok"]):
             self._gerar_proxy(video, proxy, dur)
-        return {"pronto": False, "pct": self._proxy["pct"], "codec": codec}
+        return {"pronto": False, "pct": self._proxy["pct"], "etapa": self._proxy["etapa"], "codec": codec}
 
     def _gerar_proxy(self, video, proxy, dur):
+        """Cópia H.264 8-bit em 720p. 1º pela placa de vídeo (NVENC); se ela não der conta, pelo processador."""
         proxy.parent.mkdir(exist_ok=True)
         parte = proxy.with_suffix(".part.mp4")
-        cmd = ["ffmpeg", "-hide_banner", "-y", "-hwaccel", "cuda", "-i", str(video),
-               "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=-2:720", "-c:v", "h264_nvenc",
-               "-preset", "p4", "-b:v", "2500k", "-g", "30", "-bf", "0", "-c:a", "aac", "-b:a", "128k",
-               "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(parte)]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                creationflags=SEM_JANELA, text=True)
-        self._proxy = {"proc": proc, "video": video, "pct": 0.0, "fim": False, "ok": False}
+        comum_ini = ["ffmpeg", "-hide_banner", "-y"]
+        # format=yuv420p: vídeos 10-bit (HDR do celular) não entram no encoder H.264 da placa
+        comum_fim = ["-i", str(video), "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=-2:720,format=yuv420p"]
+        saida = ["-g", "30", "-bf", "0", "-c:a", "aac", "-b:a", "128k",
+                 "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(parte)]
+        tentativas = [
+            ("placa de vídeo", comum_ini + ["-hwaccel", "cuda"] + comum_fim + ["-c:v", "h264_nvenc", "-preset", "p4", "-b:v", "2500k"] + saida),
+            ("processador", comum_ini + comum_fim + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"] + saida),
+        ]
+        self._proxy = {"proc": None, "video": video, "pct": 0.0, "fim": False, "ok": False, "erro": None,
+                       "etapa": tentativas[0][0]}
         estado = self._proxy
 
-        def ler():
-            for linha in proc.stdout:
-                m = re.match(r"out_time_us=(\d+)", linha)
-                if m and dur:
-                    estado["pct"] = min(99.0, int(m.group(1)) / 1e6 / dur * 100)
-            proc.wait()
-            if proc.returncode == 0 and parte.exists():
-                parte.replace(proxy)
-                estado["ok"] = True
+        def rodar():
+            erro = ""
+            for etapa, cmd in tentativas:
+                estado["etapa"], estado["pct"] = etapa, 0.0
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        creationflags=SEM_JANELA, text=True, errors="replace")
+                estado["proc"] = proc
+                linhas_erro = []
+                leitor = threading.Thread(target=lambda: linhas_erro.extend(proc.stderr), daemon=True)
+                leitor.start()
+                for linha in proc.stdout:
+                    m = re.match(r"out_time_us=(\d+)", linha)
+                    if m and dur:
+                        estado["pct"] = min(99.0, int(m.group(1)) / 1e6 / dur * 100)
+                proc.wait()
+                leitor.join(timeout=5)
+                if proc.returncode == 0 and parte.exists() and parte.stat().st_size > 0:
+                    parte.replace(proxy)
+                    estado["ok"] = True
+                    break
+                if estado.get("cancelado"):
+                    break
+                erro = next((l.strip() for l in reversed(linhas_erro)
+                             if l.strip() and not l.startswith(("frame=", "  ", "[aac", "Conversion failed"))), f"código {proc.returncode}")
+            if not estado["ok"]:
+                try:
+                    parte.unlink()
+                except OSError:
+                    pass
+                estado["erro"] = f"Não consegui preparar o vídeo ({erro})."
             estado["fim"] = True
 
-        threading.Thread(target=ler, daemon=True).start()
+        threading.Thread(target=rodar, daemon=True).start()
 
     def servir(self, video):
         """URL de um vídeo que o player toca (o original H.264 ou a cópia já pronta); None se não houver."""
@@ -305,9 +544,17 @@ class Api:
     def marcador_abrir(self, video, arquivo, duracao, fps, p1, p2):
         token = f"{int(time.time() * 1000)}{Path(arquivo).suffix}"
         VIDEO_SERVIDO[token] = arquivo
+        cfg = self._cfg()
+        regras = cfg.get(Path(video).name, {}).get("regras")
         self._sessao = Sessao(video, str(self._json_de(video)), p1 or "Jogador 1", p2 or "Jogador 2", duracao, fps,
-                              tags=self._cfg().get("_tags", []))
+                              tags=cfg.get("_tags", []), ultimo_golpe_s=float(cfg.get("_ultimo_golpe_s", 4.0)),
+                              regras=regras)
         st = self._sessao.state
+        ini = cfg.get(Path(video).name, {}).get("placar_inicial") or [0, 0]
+        if not st["segments"] and any(ini):   # começou a filmar com o jogo andando
+            snap = placar_de_games(ini[0], ini[1], st.get("regras"))
+            st["ajuste_pendente"] = snap
+            self._sessao.score.restore(snap)
         if not st["segments"] and not st["bloopers"] and not Path(self._sessao.sug_path).exists():
             self.marcador_sugerir(video)   # vídeo novo: a IA já procura os pontos na primeira vez
         return {"url": f"/video/{token}", "pos": self._sessao.pos_inicial, "estado": self._sessao.estado()}
@@ -318,7 +565,7 @@ class Api:
             return {"erro": "Treine a IA primeiro (aba IA)."}
         if self._sugerindo and not self._sugerindo["fim"]:
             return {"ok": True}
-        py = shutil.which("python") or sys.executable
+        py = python_ia()
         destino = caminho_sugestoes(self._json_de(video))
         env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", TVI_PROGRESSO="1")
         proc = subprocess.Popen([py, "-u", "detectar.py", str(video), "--sugestoes", destino], cwd=IA_DIR, env=env,
@@ -410,6 +657,9 @@ class Api:
         def ler():
             for bruto in iter(proc.stdout.readline, b""):
                 linha = bruto.decode("utf-8", errors="replace").rstrip()
+                if linha.startswith("@@saida "):   # o script avisou onde salvou de verdade
+                    t["saida"] = linha[len("@@saida "):].strip()
+                    continue
                 if linha.startswith("@@ "):   # progresso dentro do clipe (render_highlights)
                     t["frac"] = float(linha[3:] or 0)
                     continue
@@ -473,13 +723,22 @@ class Api:
             partes.append(f"min{o['min']}s")
         if o.get("top"):
             partes.append(f"top{o['top']}")
+        if o.get("ultimo_golpe") and o["modo"] != "falhas":
+            u = float(o["ultimo_golpe"])
+            partes.append(f"ult{int(u) if u.is_integer() else str(u).replace('.', 'p')}s")
+        if not partes:   # só formato/cor: o nome começa pelo conteúdo
+            partes.append("highlights")
         if o.get("vertical"):
             partes.append("vertical_bola" if o.get("seguir_bola") else "vertical")
         if o.get("sem_placar"):
             partes.append("semplacar")
-        nome = f"{v.stem}_{'_'.join(partes) or 'highlights'}"
+        if o.get("filtro") and o["filtro"] != "natural":
+            partes.append(o["filtro"])
+        nome = "_".join(partes) or "highlights"
+        pasta = pasta_gerados(v) / grupo_gerado(o["modo"], o.get("tags"))
+        pasta.mkdir(parents=True, exist_ok=True)
         if o.get("separados"):   # um vídeo por ponto, numa pasta com o nome que o vídeo teria
-            saida = v.with_name(nome)
+            saida = pasta / nome
             antigos = sorted(saida.glob("ponto_*.mp4")) + sorted(saida.glob("lance_*.mp4")) if saida.is_dir() else []
             if antigos and not o.get("substituir"):
                 return {"existe": f"A pasta {saida.name}"}
@@ -487,7 +746,7 @@ class Api:
                 arq.unlink()
             destino = ["--no-concat", "--outdir", str(saida)]
         else:
-            saida = v.with_name(nome + ".mp4")
+            saida = pasta / (nome + ".mp4")
             if saida.exists() and not o.get("substituir"):
                 return {"existe": saida.name}
             destino = ["--out", str(saida)]
@@ -507,13 +766,16 @@ class Api:
             cmd += ["--girar", f"{float(cfg['girar']):.2f}"]
         if cfg.get("giros"):
             cmd += ["--giros", ",".join(f"{int(d)}:{float(g):.2f}" for d, g in cfg["giros"])]
-        if cfg.get("primeiro_saque") in (1, 2):
-            cmd += ["--primeiro-saque", str(cfg["primeiro_saque"])]
+        saque = self._primeiro_saque(v)
+        if saque:
+            cmd += ["--primeiro-saque", str(saque)]
         if o.get("min"):
             cmd += ["--min-duracao", str(o["min"])]
         if o.get("top"):
             cmd += ["--top", str(o["top"])]
-        if o.get("faltas"):
+        if o.get("ultimo_golpe") and o["modo"] != "falhas":
+            cmd += ["--ultimo-golpe", str(o["ultimo_golpe"])]
+        if o.get("faltas") and not o.get("ultimo_golpe"):
             cmd.append("--com-faltas")
         if o.get("vertical"):
             cmd.append("--vertical")
@@ -521,29 +783,45 @@ class Api:
                 cmd.append("--seguir-bola")
         if o.get("sem_placar"):
             cmd.append("--sem-placar")
+        if o.get("filtro") and o["filtro"] != "natural":
+            cmd += ["--filtro", o["filtro"]]
         return self._rodar(cmd, RAIZ, "Gerando vídeo", saida=str(saida), nome=saida.name)
 
     def estatisticas(self, video):
         v = Path(video)
-        cmd = [str(PY_VENV), "-u", "scripts/estatisticas.py", str(v), str(self._json_de(v))]
-        saque = self._cfg().get(v.name, {}).get("primeiro_saque")
-        if saque in (1, 2):
+        saida = pasta_gerados(v) / "estatisticas.html"
+        saida.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [str(PY_VENV), "-u", "scripts/estatisticas.py", str(v), str(self._json_de(v)), "--out", str(saida)]
+        saque = self._primeiro_saque(v)
+        if saque:
             cmd += ["--primeiro-saque", str(saque)]
         return self._rodar(cmd, RAIZ, "Estatísticas", nome=v.name,
-                           saida=str(v.with_name(v.stem + "_estatisticas.html")))
+                           saida=str(saida.with_suffix(".png")))   # a imagem é o que vai para os amigos
+
+    def extra_vertical(self):
+        """Se o pacote do vídeo vertical (PyTorch) já está instalado e quanto ele tem para baixar."""
+        if self._extra_vertical is None:
+            self._extra_vertical = tem_extra_vertical()
+        nv = tem_nvidia()
+        return {"instalado": self._extra_vertical, "nvidia": nv, "tamanho": "≈3 GB" if nv else "≈700 MB"}
+
+    def instalar_extra_vertical(self):
+        self._extra_vertical = None   # checa de novo depois de baixar
+        cmd = [str(PY_VENV), "-u", "scripts/instalar_vertical.py"] + (["--nvidia"] if tem_nvidia() else [])
+        return self._rodar(cmd, RAIZ, "Baixando o pacote do vídeo vertical", nome="PyTorch + YOLO")
 
     def treinar(self):
         if not (IA_DIR / "treinar.py").exists():
             return {"erro": f"Não encontrei {IA_DIR / 'treinar.py'}"}
-        py = shutil.which("python") or sys.executable
+        py = python_ia()
         return self._rodar([py, "-u", "treinar.py", str(pasta_videos())], IA_DIR, "Treinando a IA", nome="com todos os jogos marcados")
 
     def detectar(self, video, cortar):
         if not (IA_DIR / "modelo.joblib").exists():
             return {"erro": "Treine a IA primeiro."}
-        py = shutil.which("python") or sys.executable
+        py = python_ia()
         v = Path(video)
-        cmd = [py, "-u", "detectar.py", str(v)] + (["--cortar", "--nvenc"] if cortar else [])
+        cmd = [py, "-u", "detectar.py", str(v)] + ((["--cortar", "--nvenc"] if tem_nvidia() else ["--cortar"]) if cortar else [])
         return self._rodar(cmd, IA_DIR, "Detectando pontos", nome=v.name, saida=str(v.with_name(v.stem + "_pontos")))
 
 
@@ -578,7 +856,9 @@ def main():
         if api._sessao:   # fechou a janela com o marcador aberto: salva onde parou
             api._sessao.salvar()
         if api._proxy and not api._proxy["fim"]:
-            api._proxy["proc"].terminate()
+            api._proxy["cancelado"] = True   # não tenta de novo pelo processador ao fechar
+            if api._proxy["proc"]:
+                api._proxy["proc"].terminate()
 
     api._janela.events.closing += ao_fechar
     try:
