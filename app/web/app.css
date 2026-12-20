@@ -230,3 +230,14 @@ input[type=range] { width: 100%; accent-color: var(--acento); }
 .lista-ir { position: relative; max-height: 360px; overflow-y: auto; }
 .lista-ir button { cursor: pointer; }
 .lista-ir button.atual { background: var(--cartao2); box-shadow: inset 3px 0 0 var(--acento); }
+
+/* enviar pro canal */
+.modal.canal { width: min(460px, 92vw); }
+.canal ul { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; line-height: 1.4; }
+.canal input { width: 100%; height: 44px; background: var(--campo); border: 1px solid var(--linha2); border-radius: 8px; padding: 0 12px; }
+.canal .link { border: 0; padding: 0; background: none; color: #8FB8FF; text-decoration: underline; }
+.erro-form { color: #FF8FA3; }
+.erro-form:empty { display: none; }
+.topo #canal { margin-left: auto; }
+.topo #jogo { flex: 1 1 200px; min-width: 180px; }
+.topo .bt { padding: 0 13px; }

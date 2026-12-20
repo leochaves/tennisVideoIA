@@ -92,6 +92,9 @@ async function iniciar() {
     const r2 = await api().estatisticas(P.atual);
     if (r2 && r2.erro) alert(r2.erro); else P.abrirAoTerminar = true;
   });
+  P.canal = r.canal;
+  $('#canal').classList.toggle('oculto', !P.canal);
+  $('#canal').addEventListener('click', abrirCanal);
   $('#tarefa-parar').addEventListener('click', () => api().parar());
   $('#tarefa-abrir').addEventListener('click', () => api().abrir_arquivo(P.saidaTarefa));
   $('#tarefa-pasta').addEventListener('click', () => api().mostrar_na_pasta(P.saidaTarefa));
@@ -334,7 +337,7 @@ async function vigiarTarefa() {
   }
   const estado = !t.fim ? 'rodando' : t.ok ? 'pronto' : t.parado ? 'parado' : 'erro';
   const pronto = { 'Gerando vídeo': 'Vídeo pronto', 'Estatísticas': 'Estatísticas prontas', 'Treinando a IA': 'IA treinada',
-    'Detectando pontos': 'Detecção pronta' }[t.titulo] || 'Concluído';
+    'Detectando pontos': 'Detecção pronta', 'Enviando pro canal': 'Enviado pro canal' }[t.titulo] || 'Concluído';
   $('#tarefa').dataset.estado = estado;
   $('#tarefa-estado').textContent = { rodando: 'rodando', pronto: 'pronto', erro: 'erro', parado: 'parado' }[estado];
   $('#tarefa-titulo').textContent = { rodando: t.titulo, pronto, erro: 'Não deu certo', parado: 'Interrompido' }[estado];
@@ -348,10 +351,10 @@ async function vigiarTarefa() {
   let sub;
   if (estado === 'rodando') {
     const [i, n] = t.item || [0, 0];
-    const etapa = t.juntando ? 'Juntando os clipes…' : n ? `${t.rotulo ? t.rotulo[0].toUpperCase() + t.rotulo.slice(1) : 'Clipe'} ${i} de ${n}` : 'Trabalhando…';
-    const resta = f !== null && f > 0.04 && !t.juntando ? ` · faltam ~${fmtMin(t.decorrido * (1 - f) / f)}` : '';
+    const etapa = t.etapa ? `${t.etapa}…` : t.juntando ? 'Juntando os clipes…' : n ? `${t.rotulo ? t.rotulo[0].toUpperCase() + t.rotulo.slice(1) : 'Clipe'} ${i} de ${n}` : 'Trabalhando…';
+    const resta = f !== null && f > 0.04 && !t.juntando && !t.etapa ? ` · faltam ~${fmtMin(t.decorrido * (1 - f) / f)}` : '';
     sub = etapa + resta;
-  } else if (estado === 'pronto') sub = `em ${fmtMin(t.decorrido)}`;
+  } else if (estado === 'pronto') sub = t.resumo || `em ${fmtMin(t.decorrido)}`;
   else if (estado === 'parado') sub = 'Você parou a tarefa.';
   else sub = t.erro || 'Veja o log para entender o erro.';
   $('#tarefa-sub').textContent = sub;
@@ -362,6 +365,43 @@ async function vigiarTarefa() {
   $('#tarefa-pasta').classList.toggle('oculto', !(estado === 'pronto' && t.saida));
   $('#tarefa-log').classList.toggle('oculto', estado !== 'erro');
   if (estado === 'pronto' && t.saida && P.abrirAoTerminar) { P.abrirAoTerminar = false; api().abrir_arquivo(t.saida); }
+}
+
+/* ── Enviar pro canal (Creator + Google Drive) ──────────────────────── */
+async function abrirCanal() {
+  if (!P.match) return alert('Marque este jogo antes de enviar.');
+  P.canal = await api().canal_status();
+  if (!P.canal) return;
+  const n = (P.match.bloopers || []).length, logado = P.canal.email;
+  const lances = n ? `<b>${n} ${n === 1 ? 'lance' : 'lances'}</b> (B) ${n === 1 ? 'vira cena' : 'viram cenas'} no Creator, com foto` : 'Nenhum lance (B) marcado: nenhuma cena nova no Creator';
+  $('#modal').innerHTML = `<div class="fundo-modal"><form class="cartao modal canal" id="c-form">
+    <h2>Enviar pro canal</h2>
+    <span class="mono fraco">${esc(P.atual.split(/[\\/]/).pop())}</span>
+    <ul><li>${lances}</li><li>O vídeo e a marcação vão para a pasta <b>${esc(P.canal.pasta)}</b> do Google Drive</li></ul>
+    <span class="fraco">Se já enviou este jogo, só vai o que mudou. Nada é apagado do PC.</span>
+    ${logado ? `<span class="fraco">Creator: ${esc(logado)} · <button type="button" class="link" id="c-trocar">trocar de conta</button></span>` : `
+    <div class="campo"><label for="c-email">E-mail do Creator</label><input type="email" id="c-email" autocomplete="username" required></div>
+    <div class="campo"><label for="c-senha">Senha</label><input type="password" id="c-senha" autocomplete="current-password" required></div>
+    <span class="fraco">Só na primeira vez. A senha não fica guardada.</span>`}
+    <span class="erro-form" id="c-erro" role="alert"></span>
+    <div style="display:flex;gap:8px"><button class="bt primario" id="c-ok">${logado ? 'Enviar' : 'Entrar e enviar'}</button>
+      <button type="button" class="bt" id="c-fechar">Cancelar</button></div>
+  </form></div>`;
+  const fechar = () => { $('#modal').innerHTML = ''; };
+  $('#c-fechar').onclick = fechar;
+  if (logado) { $('#c-ok').focus(); $('#c-trocar').onclick = async () => { await api().canal_sair(); abrirCanal(); }; } else $('#c-email').focus();
+  $('#c-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const erro = (m) => { $('#c-erro').textContent = m; $('#c-ok').disabled = false; };
+    erro(''); $('#c-ok').disabled = true;
+    if (!logado) {
+      const r = await api().canal_entrar($('#c-email').value, $('#c-senha').value);
+      if (r.erro) return erro(r.erro);
+    }
+    const r = await api().enviar_canal(P.atual);
+    if (r && r.erro) return erro(r.erro);
+    fechar();
+  };
 }
 
 /* ── Endireitar a câmera ─────────────────────────────────────────────── */

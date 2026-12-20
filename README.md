@@ -52,6 +52,16 @@ python -m venv .venv
 - `ia-pontos/`: IA que acha os pontos (`treinar.py`, `detectar.py`).
 - `instalador/`: `montar.py` monta o Python embutido e chama o Inno Setup (`instalador.iss`).
 
+### Enviar pro canal (opcional)
+
+O botão **Enviar pro canal** manda os lances marcados para o catálogo de cenas do Creator Studio e copia o vídeo e a marcação para uma pasta do Google Drive. Ele só aparece se o `painel_config.json` tiver:
+
+```json
+"_canal": { "url": "https://<projeto>.supabase.co", "chave": "<chave pública>", "projeto": "<id do projeto>", "pasta_drive": "G:\\Meu Drive\\..." }
+```
+
+O que já foi enviado fica em `<vídeo>_canal.json`, ao lado da marcação: clicar de novo manda só a diferença (`scripts/enviar_canal.py`).
+
 ## Licença
 
 [GNU AGPL-3.0](LICENSE). O instalador inclui programas de terceiros (FFmpeg, Python, OpenCV, TrackNetV3, YOLO…), cada um com a sua licença: veja [AVISOS-DE-TERCEIROS.md](AVISOS-DE-TERCEIROS.md).

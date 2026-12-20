@@ -109,6 +109,7 @@ def jogos_da_pasta(pasta):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(RAIZ / "scripts"))
+import enviar_canal  # noqa: E402
 import filtros_cor  # noqa: E402
 from sessao import Sessao, caminho_sugestoes  # noqa: E402
 from match_marker import (TennisScore, editor_de_placar, normalizar_regras, pegar_trava, recalcular,  # noqa: E402
@@ -235,7 +236,8 @@ class Api:
         base = {"tags": cfg.get("_tags", []), "atalhos": cfg.get("_atalhos", {}),
                 "ultimo_golpe_s": float(cfg.get("_ultimo_golpe_s", 4.0)),
                 "pulo_s": float(cfg.get("_pulo_s", 5.0)), "pasta": str(pasta),
-                "filtros": filtros_cor.lista(), "filtro": cfg.get("_filtro_cor", "natural")}
+                "filtros": filtros_cor.lista(), "filtro": cfg.get("_filtro_cor", "natural"),
+                "canal": self.canal_status()}
         if not pasta.is_dir():
             return dict(base, videos=[], atual=None, sem_pasta=True)
         videos = [str(p) for p in jogos_da_pasta(pasta)]
@@ -651,7 +653,7 @@ class Api:
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         t = {"proc": proc, "linhas": [], "lidas": 0, "item": None, "rotulo": "", "frac": 0.0, "juntando": False,
              "fim": False, "ok": False, "parado": False, "saida": saida, "titulo": titulo, "nome": nome,
-             "inicio": time.time(), "duracao": None}
+             "inicio": time.time(), "duracao": None, "etapa": None, "resumo": None}
         self._tarefa = t
 
         def ler():
@@ -659,6 +661,13 @@ class Api:
                 linha = bruto.decode("utf-8", errors="replace").rstrip()
                 if linha.startswith("@@saida "):   # o script avisou onde salvou de verdade
                     t["saida"] = linha[len("@@saida "):].strip()
+                    continue
+                if linha.startswith("@@etapa "):   # o que está fazendo agora (envio pro canal)
+                    t["etapa"] = linha[len("@@etapa "):].strip()
+                    continue
+                if linha.startswith("@@resumo "):   # frase final para o quadro Tarefa
+                    t["resumo"] = linha[len("@@resumo "):].strip()
+                    t["linhas"].append(t["resumo"])
                     continue
                 if linha.startswith("@@ "):   # progresso dentro do clipe (render_highlights)
                     t["frac"] = float(linha[3:] or 0)
@@ -694,7 +703,7 @@ class Api:
         if t["fim"] and t["ok"]:
             fracao = 1.0
         return {"titulo": t["titulo"], "nome": t["nome"], "novas": novas, "item": t["item"], "rotulo": t["rotulo"],
-                "fracao": fracao, "juntando": t["juntando"], "fim": t["fim"], "ok": t["ok"], "parado": t["parado"],
+                "fracao": fracao, "etapa": t["etapa"], "resumo": t["resumo"], "juntando": t["juntando"], "fim": t["fim"], "ok": t["ok"], "parado": t["parado"],
                 "decorrido": (t["duracao"] if t["fim"] else time.time() - t["inicio"]),
                 "erro": next((l for l in reversed(t["linhas"]) if "ERRO" in l or "Error" in l), None) if t["fim"] and not t["ok"] else None,
                 "saida": t["saida"] if t["saida"] and Path(t["saida"]).exists() else None}
@@ -797,6 +806,34 @@ class Api:
             cmd += ["--primeiro-saque", str(saque)]
         return self._rodar(cmd, RAIZ, "Estatísticas", nome=v.name,
                            saida=str(saida.with_suffix(".png")))   # a imagem é o que vai para os amigos
+
+    # canal: lances -> Creator, vídeo e marcação -> Google Drive (só com "_canal" no painel_config.json)
+    def canal_status(self):
+        """None quando o canal não está configurado (o botão nem aparece)."""
+        c = self._cfg().get("_canal") or {}
+        if not all(c.get(k) for k in ("url", "chave", "projeto", "pasta_drive")):
+            return None
+        s = enviar_canal.ler_sessao(c["url"])
+        return {"email": s["email"] if s else None, "pasta": Path(c["pasta_drive"]).name}
+
+    def canal_entrar(self, email, senha):
+        c = self._cfg().get("_canal") or {}
+        try:
+            return {"email": enviar_canal.entrar(c["url"], c["chave"], email or "", senha or "")}
+        except enviar_canal.Erro as e:
+            return {"erro": str(e)}
+        except (OSError, KeyError) as e:
+            return {"erro": f"Não consegui guardar o login neste PC ({e})."}
+
+    def canal_sair(self):
+        enviar_canal.sair()
+
+    def enviar_canal(self, video):
+        v = Path(video)
+        if not self._json_de(v).exists():
+            return {"erro": "Marque este jogo antes de enviar."}
+        return self._rodar([str(PY_VENV), "-u", "scripts/enviar_canal.py", str(v), str(self._json_de(v)), str(CONFIG)],
+                           RAIZ, "Enviando pro canal", nome=v.name)
 
     def extra_vertical(self):
         """Se o pacote do vídeo vertical (PyTorch) já está instalado e quanto ele tem para baixar."""
